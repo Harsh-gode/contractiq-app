@@ -1,0 +1,23 @@
+# Backend on Render, native Python. The frontend is deployed separately on Vercel.
+services:
+  - type: web
+    name: contractiq-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:create_app --factory --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.14.10
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-20b
+      - key: GROQ_REASONING_EFFORT
+        value: low
+      - key: CONTRACTIQ_MAX_RUNS_PER_DAY
+        value: "2"
+      - key: CONTRACTIQ_ALLOWED_ORIGINS
+        sync: false

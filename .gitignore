@@ -1,0 +1,23 @@
+# Source material supplied by Zycus: never commit
+reference_docs/
+samples/contracts/northwind*
+samples/expected/northwind*
+docs/SOURCE_ANALYSIS.md
+
+# Secrets
+.env
+.env.*
+.vercel/
+!.env.example
+*.pem
+*.key
+
+# Python / Node
+.venv/
+__pycache__/
+.pytest_cache/
+node_modules/
+dist/
+*.py[cod]
+.pytest_cache/
+*.py[cod]

@@ -1,0 +1,29 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ink: #17202b;
+  --color-muted: #566170;
+  --color-line: #d9dee4;
+  --color-canvas: #f5f6f8;
+  --color-navy: #1e3a5f;
+  --color-navy-dark: #152a46;
+  --font-contract: Georgia, "Times New Roman", serif;
+}
+
+body {
+  @apply bg-canvas text-ink antialiased;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-navy);
+  outline-offset: 2px;
+}
+
+@media print {
+  body {
+    background: white;
+  }
+  .no-print {
+    display: none !important;
+  }
+}
