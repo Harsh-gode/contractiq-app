@@ -1,0 +1,185 @@
+// Mirrors backend/app/domain/models.py and the API response models.
+
+export type Verdict =
+  | "COMPLIANT"
+  | "NON_COMPLIANT"
+  | "UNMAPPED"
+  | "NOT_ADDRESSED"
+  | "NEEDS_CLARIFICATION";
+export type Severity = "LOW" | "MEDIUM" | "HIGH";
+export type Disposition = "NO_ACTION" | "AUTO_SUGGEST" | "ESCALATE";
+export type ReviewAction = "APPROVE" | "EDIT" | "REJECT" | "ACKNOWLEDGE";
+export type RunStatus =
+  | "QUEUED"
+  | "EXTRACTING"
+  | "ASSESSING"
+  | "REDLINING"
+  | "VALIDATING"
+  | "AWAITING_REVIEW"
+  | "COMPLETED"
+  | "FAILED";
+
+export interface Clause {
+  id: string;
+  kind: "PREAMBLE" | "CLAUSE";
+  number: string | null;
+  heading: string | null;
+  start: number;
+  end: number;
+}
+
+export interface Contract {
+  id: string;
+  filename: string;
+  canonical_text: string;
+  clauses: Clause[];
+}
+
+export interface Span {
+  clause_id: string;
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface Provision {
+  id: string;
+  topic: string;
+  evidence: Span;
+}
+
+export interface ReadingOutcome {
+  reading_id: string;
+  verdict: "COMPLIANT" | "NON_COMPLIANT";
+}
+
+export interface Finding {
+  id: string;
+  rule_id: string | null;
+  verdict: Verdict;
+  severity: Severity | null;
+  disposition: Disposition;
+  escalation_reasons: string[];
+  explanation: { summary: string; severity_basis: string | null };
+  reading_outcomes: ReadingOutcome[];
+}
+
+export interface Redline {
+  id: string;
+  reading_id: string | null;
+  original: Span;
+  replacement_text: string;
+  explanation: string;
+  required_inputs: string[];
+}
+
+export interface Check {
+  id: string;
+  redline_id: string | null;
+  check: string;
+  method: "CODE" | "MODEL";
+  passed: boolean;
+  detail: string;
+}
+
+export interface Decision {
+  id: string;
+  reviewer: string;
+  action: ReviewAction;
+  final_text: string | null;
+  selected_reading_id: string | null;
+  reason: string | null;
+  policy_warnings: string[];
+  decided_at: string;
+}
+
+export interface DecisionRequest {
+  reviewer: string;
+  action: ReviewAction;
+  redline_id?: string;
+  final_text?: string;
+  selected_reading_id?: string;
+  reason?: string;
+}
+
+export interface FindingView {
+  bundle: { finding: Finding; redlines: Redline[]; checks: Check[] };
+  provision: Provision | null;
+  decisions: Decision[];
+}
+
+export interface Run {
+  id: string;
+  contract_id: string;
+  status: RunStatus;
+  error: string | null;
+  created_at: string;
+}
+
+export interface RunSummary {
+  run: Run;
+  filename: string;
+  findings: number;
+  escalated: number;
+  undecided: number;
+}
+
+export interface Rule {
+  id: string;
+  topic: string;
+  text: string;
+  rationale: string;
+  severity: Severity;
+  clarification: {
+    background: string;
+    questions: string[];
+    readings: { id: string; description: string }[];
+  } | null;
+}
+
+export interface Playbook {
+  version: string;
+  rules: Rule[];
+}
+
+export interface Health {
+  ai_configured: boolean;
+}
+
+export interface ReportItem {
+  finding_id: string;
+  clause: string | null;
+  topic: string;
+  evidence: string | null;
+  verdict: Verdict;
+  severity: Severity | null;
+  disposition: Disposition;
+  escalation_reasons: string[];
+  summary: string;
+  recommendations: { reading_id: string | null; text: string }[];
+  checks_total: number;
+  failed_checks: string[];
+  decision: Decision | null;
+}
+
+export interface Report {
+  filename: string;
+  status: RunStatus;
+  generated_at: string;
+  playbook_version: string;
+  overall_risk: Severity;
+  overall_reason: string;
+  clauses_reviewed: number;
+  high_risks: number;
+  medium_risks: number;
+  redlines: number;
+  verdict_counts: Partial<Record<Verdict, number>>;
+  escalated: number;
+  decided: number;
+  needing_decision: number;
+  checks_passed: number;
+  checks_total: number;
+  rules: { rule_id: string; topic: string; text: string; severity: Severity; clarification: string | null; items: ReportItem[] }[];
+  unmapped: ReportItem[];
+  not_assessed: string[];
+}

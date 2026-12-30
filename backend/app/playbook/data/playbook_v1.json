@@ -1,0 +1,164 @@
+{
+  "version": "1.0",
+  "source": "Zycus Track B sample, section 2",
+  "note": "text and rationale are verbatim from the source. IDs, topics, checks, severity and severity_basis are ContractIQ configuration.",
+  "rules": [
+    {
+      "id": "P-01",
+      "topic": "LIABILITY_CAP",
+      "text": "Liability cap must not exceed 12 months of fees paid under the agreement.",
+      "rationale": "Uncapped or excessive liability exposure is a standard deal-breaker for procurement contracts.",
+      "severity": "HIGH",
+      "severity_basis": "The playbook calls uncapped or excessive liability a standard deal-breaker.",
+      "mandates_escalation": false,
+      "checks": [],
+      "clarification": {
+        "questions": [
+          "Is 12 months of fees a ceiling on the liability cap, or a floor?",
+          "Whose liability does the rule govern: Zycus's, the counterparty's, or both?"
+        ],
+        "readings": [
+          {
+            "id": "CEILING",
+            "description": "The cap may be at most 12 months of fees.",
+            "check": {
+              "kind": "NUMERIC",
+              "fact": "cap_months",
+              "operator": "MAX",
+              "threshold": 12,
+              "unit": "months of fees"
+            }
+          },
+          {
+            "id": "FLOOR",
+            "description": "The cap must be at least 12 months of fees.",
+            "check": {
+              "kind": "NUMERIC",
+              "fact": "cap_months",
+              "operator": "MIN",
+              "threshold": 12,
+              "unit": "months of fees"
+            }
+          }
+        ],
+        "source_refs": [
+          "Track B sample, section 2 (rule text)",
+          "Track B sample, section 4 (sample explanation)"
+        ],
+        "background": "The rule text sets a maximum: a cap of 12 months or less meets it, so a short cap is compliant. The assignment's own explanation treats a three-month cap as a problem and calls 12 months a minimum. Both cannot be right, so a person must decide."
+      }
+    },
+    {
+      "id": "P-02",
+      "topic": "TERMINATION_CONVENIENCE",
+      "text": "Termination for convenience requires at least 30 days' written notice.",
+      "rationale": "Shorter notice periods don't give enough time to transition critical procurement workflows.",
+      "severity": "MEDIUM",
+      "severity_basis": "Operational transition risk; normally negotiable.",
+      "mandates_escalation": false,
+      "checks": [
+        {
+          "kind": "NUMERIC",
+          "fact": "notice_days",
+          "operator": "MIN",
+          "threshold": 30,
+          "unit": "days"
+        }
+      ],
+      "clarification": null
+    },
+    {
+      "id": "P-03",
+      "topic": "AUTO_RENEWAL",
+      "text": "Auto-renewal terms must include a notice period of at least 30 days before renewal, and must be cancellable without penalty.",
+      "rationale": "Silent auto-renewals with penalties trap the company into unwanted terms.",
+      "severity": "MEDIUM",
+      "severity_basis": "Commercial lock-in risk; normally negotiable.",
+      "mandates_escalation": false,
+      "checks": [
+        {
+          "kind": "NUMERIC",
+          "fact": "renewal_notice_days",
+          "operator": "MIN",
+          "threshold": 30,
+          "unit": "days"
+        },
+        {
+          "kind": "QUALITATIVE",
+          "question": "Can the renewal be cancelled without penalty?"
+        }
+      ],
+      "clarification": null
+    },
+    {
+      "id": "P-04",
+      "topic": "DATA_OWNERSHIP",
+      "text": "Data ownership: all data processed under the agreement remains the property of Zycus (or its customer, where applicable).",
+      "rationale": "Ambiguous data ownership clauses create downstream compliance and IP risk.",
+      "severity": "HIGH",
+      "severity_basis": "Compliance and intellectual property exposure.",
+      "mandates_escalation": false,
+      "checks": [
+        {
+          "kind": "QUALITATIVE",
+          "question": "Does all data processed under the agreement remain the property of Zycus or its customer?"
+        }
+      ],
+      "clarification": null
+    },
+    {
+      "id": "P-05",
+      "topic": "INDEMNIFICATION",
+      "text": "Indemnification must be mutual, not one-sided.",
+      "rationale": "One-sided indemnification unfairly shifts risk onto Zycus.",
+      "severity": "HIGH",
+      "severity_basis": "Direct transfer of legal risk to Zycus.",
+      "mandates_escalation": false,
+      "checks": [
+        {
+          "kind": "QUALITATIVE",
+          "question": "Is the indemnification mutual?"
+        }
+      ],
+      "clarification": null
+    },
+    {
+      "id": "P-06",
+      "topic": "PAYMENT_TERMS",
+      "text": "Payment terms should be Net 30 or longer; anything shorter needs escalation.",
+      "rationale": "Shorter payment cycles create working-capital strain and are non-standard.",
+      "severity": "MEDIUM",
+      "severity_basis": "Working-capital impact; the rule itself requires escalation.",
+      "mandates_escalation": true,
+      "checks": [
+        {
+          "kind": "NUMERIC",
+          "fact": "payment_days",
+          "operator": "MIN",
+          "threshold": 30,
+          "unit": "days"
+        }
+      ],
+      "clarification": null
+    },
+    {
+      "id": "P-07",
+      "topic": "GOVERNING_LAW",
+      "text": "Governing law/jurisdiction should be a mutually neutral or Zycus-favorable jurisdiction, not automatically the counterparty's home jurisdiction.",
+      "rationale": "Unfavorable jurisdiction increases legal cost and risk if disputes arise.",
+      "severity": "MEDIUM",
+      "severity_basis": "Dispute cost and risk; the replacement jurisdiction needs a human choice.",
+      "mandates_escalation": false,
+      "checks": [
+        {
+          "kind": "QUALITATIVE",
+          "question": "Is the jurisdiction mutually neutral or Zycus-favorable, rather than automatically the counterparty's home jurisdiction?"
+        }
+      ],
+      "clarification": null,
+      "required_inputs": [
+        "jurisdiction"
+      ]
+    }
+  ]
+}

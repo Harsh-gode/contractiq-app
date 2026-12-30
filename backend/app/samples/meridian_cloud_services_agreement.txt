@@ -1,0 +1,12 @@
+CLOUD SERVICES AGREEMENT
+This Cloud Services Agreement ("Agreement") is made between Meridian Cloud Services Ltd. ("Supplier") and Zycus Inc. ("Customer"). This is a synthetic contract written to demonstrate ContractIQ. Meridian Cloud Services Ltd. is fictional.
+1. Services. Supplier shall provide the hosted analytics services described in each order form signed by both parties.
+2. Term and Renewal. This Agreement starts on the Effective Date and runs for 24 months. It renews automatically for successive 12-month terms unless either party gives written notice of non-renewal at least 60 days before the end of the current term, and Customer may cancel any renewal without penalty.
+3. Termination for Convenience. Either party may terminate this Agreement for convenience by giving the other party 14 days' written notice.
+4. Fees and Payment. Customer shall pay each undisputed invoice within 45 days of receipt. Overdue amounts bear interest at 1.5% per month.
+5. Limitation of Liability. Supplier's total liability under this Agreement shall not exceed the fees paid by Customer in the six (6) months before the claim arose. Neither party is liable for loss of profit or for any indirect or consequential loss.
+6. Indemnification. Customer shall defend and indemnify Supplier against all third-party claims arising from Customer's use of the services. Supplier gives no indemnity under this Agreement.
+7. Data. Supplier shall own all usage data, reports and derived insights created from Customer's use of the services and may use them to develop and market its products.
+8. Governing Law. This Agreement is governed by the laws of the place where Supplier has its registered office, and the courts of that place have exclusive jurisdiction.
+9. Confidentiality. Each party shall protect the other party's confidential information with at least reasonable care and use it only to perform this Agreement.
+10. General. This Agreement is the entire agreement between the parties and may be amended only in writing signed by both parties.
