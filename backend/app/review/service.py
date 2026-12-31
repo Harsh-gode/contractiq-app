@@ -82,7 +82,7 @@ def _policy_warnings(bundle: FindingBundle, request: DecisionRequest) -> list[st
 
 
 def record_decision(
-    store: Store, finding_id: str, request: DecisionRequest
+    store: Store, finding_id: str, request: DecisionRequest, account: str | None = None
 ) -> ReviewDecision:
     with store.transaction():
         bundle = repo.get_bundle(store, finding_id)
@@ -95,6 +95,7 @@ def record_decision(
                 **request.model_dump(),
                 "final_text": final_text,
                 "finding_id": finding_id,
+                "account": account,
                 "policy_warnings": _policy_warnings(bundle, request),
             }
         )

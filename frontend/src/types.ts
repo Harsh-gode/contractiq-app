@@ -33,6 +33,8 @@ export interface Contract {
   filename: string;
   canonical_text: string;
   clauses: Clause[];
+  pages: { page: number; start: number }[];
+  warnings: string[];
 }
 
 export interface Span {
@@ -113,12 +115,24 @@ export interface Run {
   contract_id: string;
   status: RunStatus;
   error: string | null;
+  error_code: string | null;
+  retryable: boolean;
+  retry_at: string | null;
   created_at: string;
+}
+
+/** A run with its live position, which only GET /runs/{id} returns. */
+export interface RunView extends Run {
+  done: number;
+  total: number;
+  queue_ahead: number;
+  waiting_seconds: number;
 }
 
 export interface RunSummary {
   run: Run;
   filename: string;
+  high_risks: number;
   findings: number;
   escalated: number;
   undecided: number;
@@ -144,6 +158,20 @@ export interface Playbook {
 
 export interface Health {
   ai_configured: boolean;
+  signup_code_required: boolean;
+  retention_days: number; // 0 keeps contracts until they are deleted
+}
+
+export interface Account {
+  name: string;
+  email: string;
+}
+
+export interface ContractSummary {
+  id: string;
+  filename: string;
+  uploaded_at: string;
+  reviews: number;
 }
 
 export interface ReportItem {
@@ -155,6 +183,7 @@ export interface ReportItem {
   severity: Severity | null;
   disposition: Disposition;
   escalation_reasons: string[];
+  uncertain: string[];
   summary: string;
   recommendations: { reading_id: string | null; text: string }[];
   checks_total: number;
@@ -182,4 +211,5 @@ export interface Report {
   rules: { rule_id: string; topic: string; text: string; severity: Severity; clarification: string | null; items: ReportItem[] }[];
   unmapped: ReportItem[];
   not_assessed: string[];
+  limitations: string[];
 }

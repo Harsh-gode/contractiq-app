@@ -32,6 +32,7 @@ class ReportItem(Record):
     severity: Severity | None
     disposition: Disposition
     escalation_reasons: list[EscalationReason]
+    uncertain: list[EscalationReason]  # the reasons that mean the result itself is in doubt
     summary: str
     recommendations: list[Recommendation]
     checks_total: int
@@ -69,8 +70,25 @@ class RiskReport(Record):
     rules: list[RuleRow]
     unmapped: list[ReportItem]
     not_assessed: list[str]
+    limitations: list[str]
 
 
+UNCERTAIN = {
+    EscalationReason.QUOTE_NOT_GROUNDED,
+    EscalationReason.RULE_AMBIGUOUS,
+    EscalationReason.PROVISION_AMBIGUOUS,
+    EscalationReason.ASSESSMENT_INCOMPLETE,
+    EscalationReason.VALIDATOR_DISAGREES,
+}
+LIMITATIONS = [
+    "ContractIQ gives AI-assisted analysis to support a human reviewer. It is not legal advice and "
+    "does not replace a qualified lawyer.",
+    "The review covers only the rules in the playbook named above. A contract can carry risks that "
+    "no rule covers.",
+    "Quotes, numbers and rule references are checked in code. Judgments about meaning come from an "
+    "AI model and can be wrong, even when two agents agree.",
+    "Page numbers follow the uploaded PDF. Text inside images is not read.",
+]
 OPEN = (Verdict.NON_COMPLIANT, Verdict.NEEDS_CLARIFICATION, Verdict.NOT_ADDRESSED)
 
 
@@ -106,7 +124,9 @@ def build_report(store: Store, run_id: str, playbook: Playbook) -> RiskReport:
         clause = clauses[provision.evidence.clause_id] if provision else None
         label = None
         if clause:
-            label = " ".join(p for p in (clause.number, clause.heading) if p) or None
+            page = contract.page_at(provision.evidence.start)
+            parts = (clause.number, clause.heading, f"(page {page})" if page else None)
+            label = " ".join(p for p in parts if p) or None
         decisions = repo.list_decisions(store, finding.id)
         return ReportItem(
             finding_id=finding.id,
@@ -117,6 +137,7 @@ def build_report(store: Store, run_id: str, playbook: Playbook) -> RiskReport:
             severity=finding.severity,
             disposition=finding.disposition,
             escalation_reasons=finding.escalation_reasons,
+            uncertain=[r for r in finding.escalation_reasons if r in UNCERTAIN],
             summary=finding.explanation.summary,
             recommendations=[
                 Recommendation(reading_id=r.reading_id, text=r.replacement_text)
@@ -166,6 +187,7 @@ def build_report(store: Store, run_id: str, playbook: Playbook) -> RiskReport:
             for c in contract.clauses
             if c.kind == "PREAMBLE"
         ],
+        limitations=LIMITATIONS,
     )
 
 

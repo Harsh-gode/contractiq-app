@@ -1,9 +1,9 @@
-import { useCallback, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api";
 import { Button, buttonClass, Loading, Notice, SeverityLabel, VerdictBadge } from "../components/ui";
 import { useLoad } from "../components/useLoad";
-import { ACTION, CHECK, formatDate, REASON, topicLabel } from "../labels";
+import { ACTION, CHECK, formatDate, REASON, topicLabel, VERDICT } from "../labels";
 import type { ReportItem } from "../types";
 
 const RISK = {
@@ -15,6 +15,25 @@ const RISK = {
 export function ReportPage() {
   const { runId = "" } = useParams();
   const { data: report, error, reload } = useLoad(useCallback(() => api.report(runId), [runId]));
+
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const download = async () => {
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const url = URL.createObjectURL(await api.reportFile(runId));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${report?.filename.replace(/\.[^.]+$/, "") ?? "contract"} - risk report.docx`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } catch (reason) {
+      setSaveError((reason as Error).message);
+    }
+    setSaving(false);
+  };
 
   if (!report) {
     if (!error) return <Loading label="Building the report" />;
@@ -28,6 +47,9 @@ export function ReportPage() {
   }
 
   const open = report.needing_decision - report.decided;
+  const priorities = report.rules
+    .flatMap((rule) => rule.items.map((item) => ({ rule, item })))
+    .filter(({ rule, item }) => rule.severity === "HIGH" && item.verdict !== "COMPLIANT");
   const figures: [string, string | number][] = [
     ["Clauses reviewed", report.clauses_reviewed],
     ["Policy deviations", report.verdict_counts.NON_COMPLIANT ?? 0],
@@ -44,14 +66,24 @@ export function ReportPage() {
 
   return (
     <div className="mx-auto w-full max-w-4xl px-6 py-8 print:max-w-none print:p-0">
-      <div className="no-print mb-6 flex justify-between">
+      <div className="no-print mb-6 flex flex-wrap justify-between gap-3">
         <Link to={`/runs/${runId}`} className={buttonClass()}>
           Back to the review
         </Link>
-        <Button variant="primary" onClick={() => window.print()}>
-          Print or save as PDF
-        </Button>
+        <div className="flex flex-wrap gap-3">
+          <Button busy={saving} onClick={download}>
+            Download for Word
+          </Button>
+          <Button variant="primary" onClick={() => window.print()}>
+            Print or save as PDF
+          </Button>
+        </div>
       </div>
+      {saveError && (
+        <div className="no-print mb-6">
+          <Notice tone="error">{saveError}</Notice>
+        </div>
+      )}
 
       <article className="space-y-8 rounded-lg border border-line bg-white p-8 text-sm print:border-0 print:p-0">
         <header>
@@ -61,6 +93,7 @@ export function ReportPage() {
           </p>
         </header>
 
+        <h2 className="text-lg font-semibold">Executive summary</h2>
         <section className={`border-l-4 pl-4 ${RISK[report.overall_risk]}`}>
           <p className="text-xl font-semibold">
             {report.overall_risk[0] + report.overall_risk.slice(1).toLowerCase()} risk
@@ -86,18 +119,37 @@ export function ReportPage() {
           </p>
         </section>
 
+        {priorities.length > 0 && (
+          <ReportSection title="Highest priority">
+            <ul className="list-disc space-y-1 pl-5">
+              {priorities.map(({ rule, item }) => (
+                <li key={item.finding_id}>
+                  <span className="font-medium">
+                    {rule.rule_id} {topicLabel(rule.topic)}
+                  </span>
+                  : {VERDICT[item.verdict].label.toLowerCase()}
+                  {item.clause && `, clause ${item.clause}`}
+                  {!item.decision && ", still open"}
+                </li>
+              ))}
+            </ul>
+          </ReportSection>
+        )}
+
         <ReportSection title="Playbook rules">
           {report.rules.map((rule) => (
             <div key={rule.rule_id} className="border-t border-line py-4">
-              <div className="flex flex-wrap items-baseline gap-x-3">
+              <div className="keep-next flex flex-wrap items-baseline gap-x-3">
                 <h3 className="font-semibold">
                   {rule.rule_id} {topicLabel(rule.topic)}
                 </h3>
                 <SeverityLabel severity={rule.severity} />
               </div>
-              <p className="mt-1 text-muted">{rule.text}</p>
+              <p className="keep-next mt-1 text-muted">{rule.text}</p>
               {rule.clarification && (
-                <p className="mt-2 border-l-2 border-amber-500 pl-3">{rule.clarification}</p>
+                <p className="keep-next mt-2 border-l-2 border-amber-500 pl-3">
+                  {rule.clarification}
+                </p>
               )}
               {rule.items.map((item) => (
                 <Item key={item.finding_id} item={item} />
@@ -130,9 +182,13 @@ export function ReportPage() {
           </ReportSection>
         )}
 
-        <footer className="border-t border-line pt-4 text-muted">
-          Prepared with AI assistance to support a human reviewer. This is not legal advice.
-        </footer>
+        <ReportSection title="Limitations">
+          <ul className="list-disc space-y-1 pl-5">
+            {report.limitations.map((text) => (
+              <li key={text}>{text}</li>
+            ))}
+          </ul>
+        </ReportSection>
       </article>
     </div>
   );
@@ -150,7 +206,7 @@ function ReportSection({
   return (
     <section>
       <h2 className="text-lg font-semibold">{title}</h2>
-      {intro && <p className="mt-1 text-muted">{intro}</p>}
+      {intro && <p className="keep-next mt-1 text-muted">{intro}</p>}
       <div className="mt-3">{children}</div>
     </section>
   );
@@ -177,6 +233,7 @@ function Item({ item }: { item: ReportItem }) {
         </blockquote>
       )}
       <p>{item.summary}</p>
+      {item.uncertain.length > 0 && <p className="font-medium text-amber-900">Uncertain result</p>}
       {item.escalation_reasons.length > 0 && (
         <p>
           <span className="font-medium">Escalated because: </span>

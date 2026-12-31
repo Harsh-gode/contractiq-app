@@ -9,24 +9,26 @@ Models read and draft. Quotes, numbers, rule references and routing are decided 
 """
 
 import contextvars
+import logging
 import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from typing import TypedDict
+from dataclasses import dataclass
+from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
-from app.agents.agents import AgentCall, Agents
+from app.agents.agents import AgentCall, Agents, Draft, clause_contexts
 from app.core.observability import Tracer
 from app.store import repository as repo
 from app.store.memory import Store
 from app.domain.agent_io import (
-    BlindVerdictOutput,
+    AssessmentItem,
+    BlindVerdictItem,
     ExtractedFact,
     ExtractedProvision,
-    ExtractionOutput,
-    RedlineReviewOutput,
+    RedlineReviewItem,
 )
 from app.domain.enums import CheckName, Disposition, RunStatus, Severity, Topic, Verdict
 from app.domain.models import (
@@ -48,14 +50,32 @@ from app.domain.models import (
     ValidationCheck,
     new_id,
 )
-from app.pipeline.compliance import choose_rule, resolve_verdict
+from app.pipeline.batching import Batch, halve, make_batches, make_groups
+from app.pipeline.compliance import choose_rule, explain, resolve_verdict, tidy
 from app.pipeline.disposition import decide
 from app.validation.evidence import locate_quote, make_span, uncovered_sentences
 from app.validation.numeric import compare, numbers_in, supported_facts
 
+log = logging.getLogger(__name__)
+
+MAX_SPLITS = 2  # how often a batch that fails is divided before giving up
+# Quotes and clauses in one request. With the prompt, the playbook and the longest possible answer,
+# this stays below 8,000 tokens, Groq's base limit for a minute.
+GROUP_CHARS = 6_500
+GROUP = 10
+HIGH_GROUP = 3
+
 
 class WorkflowError(RuntimeError):
     """The run cannot continue. The message is shown to the user."""
+
+
+@dataclass(frozen=True)
+class Reply[T]:
+    """What an agent said about one item, or why there is nothing."""
+
+    answer: T | None = None
+    error: str = ""
 
 
 class Stage(BaseModel):
@@ -88,9 +108,9 @@ class ReviewItem(Stage):
 class ReviewState(TypedDict, total=False):
     run_id: str
     contract: ContractDocument
-    extraction: ExtractionOutput
+    extractions: list[tuple[Batch, list[ExtractedProvision]]]
     extraction_attempts: int
-    problems: list[str]
+    problems: dict[int, list[str]]  # by position in `extractions`
     provisions: list[Provision]
     evidence_notes: dict[str, tuple[bool, str]]
     items: list[ReviewItem]
@@ -105,12 +125,16 @@ class ReviewWorkflow:
         playbook: Playbook,
         tracer: Tracer,
         concurrency: int = 6,
+        batch_chars: int = 6_000,
+        progress: Callable[[int, int], None] = lambda done, total: None,
     ) -> None:
         self._store = store
         self._agents = agents
         self._playbook = playbook
         self._tracer = tracer
         self._concurrency = concurrency
+        self._batch_chars = batch_chars
+        self._progress = progress
         self._graph = self._build()
 
     def run(self, run_id: str, contract: ContractDocument) -> None:
@@ -119,7 +143,7 @@ class ReviewWorkflow:
                 {
                     "run_id": run_id,
                     "contract": contract,
-                    "problems": [],
+                    "problems": {},
                     "extraction_attempts": 0,
                     "revisions": 0,
                 }
@@ -172,12 +196,51 @@ class ReviewWorkflow:
         attempt = state["extraction_attempts"] + 1
         if attempt == 1:
             self._status(state["run_id"], RunStatus.EXTRACTING)
-        call = self._agents.extract(state["run_id"], state["contract"], state["problems"])
-        repo.save_stage(self._store, call.record)
-        if call.result is None and attempt == 1:
-            raise WorkflowError(f"The clause extraction agent failed: {call.error}.")
-        extraction = call.result.parsed if call.result else state["extraction"]
-        return {"extraction": extraction, "extraction_attempts": attempt}
+            extractions = self._extract_all(state["run_id"], state["contract"])
+        else:
+            # Only the batches with problems are sent again. If that fails, the first answer
+            # stays and the coverage check adds whatever it missed.
+            extractions = list(state["extractions"])
+            again = sorted(state["problems"])
+            calls = self._parallel(
+                [
+                    lambda i=i: self._agents.extract(
+                        state["run_id"], state["contract"], extractions[i][0], state["problems"][i]
+                    )
+                    for i in again
+                ]
+            )
+            for i, call in zip(again, calls, strict=True):
+                if call.result:
+                    extractions[i] = (extractions[i][0], call.result.parsed.provisions)
+        return {"extractions": extractions, "extraction_attempts": attempt}
+
+    def _extract_all(
+        self, run_id: str, contract: ContractDocument
+    ) -> list[tuple[Batch, list[ExtractedProvision]]]:
+        """Read every batch. One that fails is divided; if that fails too, the review stops."""
+        done: list[tuple[Batch, list[ExtractedProvision]]] = []
+        waiting = make_batches(contract, self._batch_chars)
+        for split in range(MAX_SPLITS + 1):
+            calls = self._parallel(
+                [lambda b=b: self._agents.extract(run_id, contract, b, []) for b in waiting]
+            )
+            failed = []
+            for batch, call in zip(waiting, calls, strict=True):
+                if call.result:
+                    done.append((batch, call.result.parsed.provisions))
+                    continue
+                halves = halve(contract, batch) if split < MAX_SPLITS else []
+                if not halves:
+                    raise WorkflowError(
+                        f"The clause extraction agent failed: {call.error}. No review was made, "
+                        "because part of the contract would have been missing."
+                    )
+                failed += halves
+            if not failed:
+                break
+            waiting = failed
+        return sorted(done, key=lambda item: item[0][0].start)
 
     def _verify_evidence(self, state: ReviewState) -> dict:
         """Match every quote to the contract, and make sure no sentence was skipped."""
@@ -187,7 +250,7 @@ class ReviewWorkflow:
         final = state["extraction_attempts"] > 1
         provisions: list[Provision] = []
         notes: dict[str, tuple[bool, str]] = {}
-        problems: list[str] = []
+        problems: dict[int, list[str]] = {}
 
         def add(topic: Topic, span, facts: list[ExtractedFact], grounded: bool, note: str):
             if any(p.evidence == span and p.topic == topic for p in provisions):
@@ -203,21 +266,26 @@ class ReviewWorkflow:
             notes[provision.id] = (grounded, note)
 
         failed: list[ExtractedProvision] = []
-        for extracted in state["extraction"].provisions:
-            clause = clauses.get(extracted.clause_id)
-            span = locate_quote(contract, clause, extracted.quote) if clause else None
-            if span is None:
-                failed.append(extracted)
-                where = f"clause {extracted.clause_id}"
-                problems.append(f"This quote was not found exactly once in {where}: {extracted.quote}")
-            else:
-                note = "The quote matches the contract exactly."
-                add(extracted.topic, span, extracted.facts, True, note)
+        for index, (_, extracted_provisions) in enumerate(state["extractions"]):
+            for extracted in extracted_provisions:
+                clause = clauses.get(extracted.clause_id)
+                span = locate_quote(contract, clause, extracted.quote) if clause else None
+                if span is None:
+                    failed.append(extracted)
+                    where = f"clause {extracted.clause_id}"
+                    problems.setdefault(index, []).append(
+                        f"This quote was not found exactly once in {where}: {extracted.quote}"
+                    )
+                else:
+                    note = "The quote matches the contract exactly."
+                    add(extracted.topic, span, extracted.facts, True, note)
 
         if final:
             # Show the reviewer the real clause rather than a quote that could not be found.
             for extracted in failed:
-                if clause := clauses.get(extracted.clause_id):
+                clause = clauses.get(extracted.clause_id)
+                # In a very long clause the coverage check below points at the exact sentences.
+                if clause and clause.end - clause.start <= self._batch_chars:
                     span = make_span(contract, clause, clause.start, clause.end)
                     note = "The agent's quote was not found, so the whole clause is shown."
                     add(extracted.topic, span, extracted.facts, False, note)
@@ -229,12 +297,24 @@ class ReviewWorkflow:
                     note = "No agent covered this sentence, so it was added by the coverage check."
                     add(Topic.OTHER, sentence, [], True, note)
                 else:
-                    problems.append(f"Not covered in clause {clause.id}: {sentence.text}")
+                    index = next(
+                        i
+                        for i, (batch, _) in enumerate(state["extractions"])
+                        for part in batch
+                        if part.clause.id == clause.id and sentence.start < part.end
+                    )
+                    problems.setdefault(index, []).append(
+                        f"Not covered in clause {clause.id}: {sentence.text}"
+                    )
             if final and not any(p.evidence.clause_id == clause.id for p in provisions):
                 span = make_span(contract, clause, clause.start, clause.end)
                 add(Topic.OTHER, span, [], True, "Added by the coverage check.")
 
-        output = {"provisions": len(provisions), "problems": problems}
+        output = {
+            "provisions": len(provisions),
+            "batches": len(state["extractions"]),
+            "problems": [p for found in problems.values() for p in found],
+        }
         self._code_stage(run_id, "evidence_verification", started, output)
         if problems and not final:
             return {"problems": problems}
@@ -243,32 +323,30 @@ class ReviewWorkflow:
         with self._store.transaction():
             for provision in provisions:
                 repo.save_provision(self._store, provision)
-        return {"problems": [], "provisions": provisions, "evidence_notes": notes}
+        return {"problems": {}, "provisions": provisions, "evidence_notes": notes}
 
     def _assess(self, state: ReviewState) -> dict:
         run_id, contract = state["run_id"], state["contract"]
         self._status(run_id, RunStatus.ASSESSING)
         provisions = state["provisions"]
-        calls = self._parallel(
-            [lambda p=p: self._agents.assess(run_id, contract, p) for p in provisions]
+        answers = self._ask_each(
+            provisions,
+            lambda group: self._agents.assess(run_id, contract, group),
+            self._groups(contract, provisions, lambda p: p),
         )
         return {
             "items": [
-                self._assessed_item(p, call, state["evidence_notes"][p.id])
-                for p, call in zip(provisions, calls, strict=True)
+                self._assessed_item(p, answer, state["evidence_notes"][p.id])
+                for p, answer in zip(provisions, answers, strict=True)
             ]
         }
 
     def _assessed_item(
-        self, provision: Provision, call: AgentCall, evidence: tuple[bool, str]
+        self, provision: Provision, reply: Reply[AssessmentItem], evidence: tuple[bool, str]
     ) -> ReviewItem:
         finding_id = new_id()
-        answer = call.result.parsed if call.result else None
-        retrieved = {
-            rule["rule_id"]
-            for tool_call in (call.result.tool_calls if call.result else [])
-            for rule in tool_call.output["rules"]
-        }
+        answer = reply.answer
+        retrieved = {r.id for r in self._playbook.rules} if answer else set()
         rule, sound, detail = choose_rule(
             self._playbook, provision.topic, answer.rule_id if answer else None, retrieved
         )
@@ -280,13 +358,11 @@ class ReviewWorkflow:
             _check(finding_id, CheckName.RULE_RETRIEVED, "CODE", sound, detail),
         ]
         if answer is None:
-            why = f"The assessment agent gave no usable answer: {call.error}."
+            why = f"The assessment agent gave no usable answer: {reply.error}."
             checks.append(_check(finding_id, CheckName.ASSESSMENT_COMPLETED, "CODE", False, why))
-            summary = [why]
+            summary = " ".join([*resolution.notes, why])
         else:
-            # A rationale that argues for a verdict the code overruled would mislead.
-            agrees = judged == resolution.verdict or rule is None or rule.clarification
-            summary = [answer.rationale] if agrees else []
+            summary = explain(rule, judged, resolution, answer.rationale)
 
         readings = [r.reading_id for r in resolution.readings if r.verdict == Verdict.NON_COMPLIANT]
         slots = [DraftSlot(reading_id=r) for r in readings]
@@ -297,7 +373,7 @@ class ReviewWorkflow:
             provision=provision,
             rule_id=rule.id if rule else None,
             verdict=resolution.verdict,
-            summary=" ".join(resolution.notes + [s for s in summary if s.strip()]),
+            summary=summary,
             comparisons=resolution.comparisons,
             readings=resolution.readings,
             checks=checks,
@@ -314,28 +390,30 @@ class ReviewWorkflow:
             for slot in item.slots
             if slot.redline is None or not _slot_passed(slot)
         ]
-        calls = self._parallel(
-            [
-                lambda i=item, s=slot: self._agents.redline(
-                    run_id, contract, i.provision, self._requirement(i, s), s.problems
-                )
-                for item, slot in work
-            ]
+        drafts = [
+            Draft(i.provision, self._requirement(i, s), tuple(s.problems)) for i, s in work
+        ]
+        answers = self._ask_each(
+            drafts,
+            lambda group: self._agents.redline(run_id, contract, group),
+            self._groups(contract, drafts, lambda d: d.provision),
         )
-        for (item, slot), call in zip(work, calls, strict=True):
+        for (item, slot), answer in zip(work, answers, strict=True):
             slot.checks, slot.problems = [], []
-            if call.result is None:
+            if answer.answer is None:
                 slot.redline = None
-                slot.problems = [f"No usable draft was returned: {call.error}."]
+                slot.problems = [f"No usable draft was returned: {answer.error}."]
                 continue
-            text = call.result.parsed.replacement_text.strip()
+            text = tidy(answer.answer.replacement_text)
             try:
                 slot.redline = Redline(
                     finding_id=item.finding_id,
                     reading_id=slot.reading_id,
                     original=item.provision.evidence,
                     replacement_text=text,
-                    explanation=call.result.parsed.explanation,
+                    # A good draft is kept even if the agent did not explain it.
+                    explanation=tidy(answer.answer.explanation)
+                    or f"Drafted to meet {item.rule_id}. The agent gave no explanation.",
                     required_inputs=_placeholders(text),
                 )
             except ValueError:
@@ -354,26 +432,35 @@ class ReviewWorkflow:
         drafts = [
             (i, s) for i in items for s in i.slots if s.redline is not None and not s.checks
         ]
-        calls = self._parallel(
-            [lambda i=i: self._agents.validate(run_id, contract, i.provision) for i in unjudged]
-            + [
-                lambda i=i, s=s: self._agents.validate_redline(
-                    run_id, contract, i.provision, self._requirement(i, s),
-                    s.redline.replacement_text,
-                )
-                for i, s in drafts
-            ]
+        # High-severity terms are judged in small groups, so each gets more of the model's attention.
+        high = [i for i, item in enumerate(unjudged) if self._is_high(item)]
+        rest = [i for i in range(len(unjudged)) if i not in high]
+        provisions = [i.provision for i in unjudged]
+        groups = self._groups(contract, provisions, lambda p: p, high, HIGH_GROUP)
+        groups += self._groups(contract, provisions, lambda p: p, rest)
+        verdicts = self._ask_each(
+            provisions, lambda group: self._agents.validate(run_id, contract, group), groups
         )
-        for item, call in zip(unjudged, calls[: len(unjudged)], strict=True):
-            item.checks.append(self._blind_check(item, call))
-        for (item, slot), call in zip(drafts, calls[len(unjudged) :], strict=True):
-            slot.checks = self._redline_checks(contract, item, slot, call)
+        for item, answer in zip(unjudged, verdicts, strict=True):
+            item.checks.append(self._blind_check(item, answer))
+
+        proposed = [
+            Draft(i.provision, self._requirement(i, s), replacement=s.redline.replacement_text)
+            for i, s in drafts
+        ]
+        reviews = self._ask_each(
+            proposed,
+            lambda group: self._agents.validate_redline(run_id, contract, group),
+            self._groups(contract, proposed, lambda d: d.provision),
+        )
+        for (item, slot), answer in zip(drafts, reviews, strict=True):
+            slot.checks = self._redline_checks(contract, item, slot, answer)
             slot.problems = [c.detail for c in slot.checks if not c.passed]
         return {"items": items}
 
     def _finalize(self, state: ReviewState) -> dict:
         run_id = state["run_id"]
-        bundles = [self._bundle(run_id, item) for item in state["items"]]
+        bundles = [self._safe_bundle(run_id, item) for item in state["items"]]
         applied = {i.rule_id for i in state["items"]}
         for rule in self._playbook.rules:
             if rule.id not in applied:
@@ -384,16 +471,16 @@ class ReviewWorkflow:
     # --- Checks -----------------------------------------------------------
 
     def _blind_check(
-        self, item: ReviewItem, call: AgentCall[BlindVerdictOutput]
+        self, item: ReviewItem, reply: Reply[BlindVerdictItem]
     ) -> ValidationCheck:
         """Compare the validator's own reading with the first one. Numbers are settled in code."""
 
         def result(passed: bool, detail: str) -> ValidationCheck:
             return _check(item.finding_id, CheckName.BLIND_VERDICT, "MODEL", passed, detail)
 
-        if call.result is None:
-            return result(False, f"The validator gave no usable answer: {call.error}.")
-        answer = call.result.parsed
+        answer = reply.answer
+        if answer is None:
+            return result(False, f"The validator gave no usable answer: {reply.error}.")
         if not answer.quote_supports_topic:
             return result(False, f"The validator doubts the evidence. {answer.rationale}")
         if answer.rule_id != item.rule_id:
@@ -414,7 +501,7 @@ class ReviewWorkflow:
         contract: ContractDocument,
         item: ReviewItem,
         slot: DraftSlot,
-        call: AgentCall[RedlineReviewOutput],
+        reply: Reply[RedlineReviewItem],
     ) -> list[ValidationCheck]:
         redline, rule = slot.redline, self._rule(item)
         text = redline.replacement_text
@@ -443,13 +530,14 @@ class ReviewWorkflow:
         ]
         numeric = self._numeric_checks(rule, slot.reading_id)
 
-        if call.result is None:
-            why = f"The redline validator gave no usable answer: {call.error}."
+        answer = reply.answer
+        if answer is None:
+            why = f"The redline validator gave no usable answer: {reply.error}."
             checks.append(check(CheckName.REDLINE_RULE, "MODEL", False, why))
             checks.append(check(CheckName.REDLINE_SCOPE, "MODEL", False, why))
             return checks
 
-        answer = call.result.parsed
+        reason = tidy(answer.rationale) or "The redline validator gave no reason."
         if numeric:
             results = [compare(c, _facts(answer.facts, text)) for c in numeric]
             passed = all(r is not None and r.passed for r in results)
@@ -457,12 +545,12 @@ class ReviewWorkflow:
             detail = f"The new wording {'meets' if passed else 'does not clearly meet'}: {limits}."
             checks.append(check(CheckName.REDLINE_RULE, "CODE", passed, detail))
         checks.append(
-            check(CheckName.REDLINE_RULE, "MODEL", answer.satisfies_rule, answer.rationale or "-")
+            check(CheckName.REDLINE_RULE, "MODEL", answer.satisfies_rule, reason)
         )
         checks.append(
             check(
                 CheckName.REDLINE_SCOPE, "MODEL", not answer.changes_unrelated_terms,
-                answer.rationale or "-",
+                reason,
             )
         )
         return checks
@@ -494,6 +582,29 @@ class ReviewWorkflow:
             "requirement": {"rule_text": text, "conditions": limits + questions},
             "required_inputs": rule.required_inputs,
         }
+
+    def _safe_bundle(self, run_id: str, item: ReviewItem) -> FindingBundle:
+        """One finding that cannot be recorded as it is must not end the review, and must not
+        vanish. It goes to a person with its evidence, rule and severity, and without a verdict."""
+        try:
+            return self._bundle(run_id, item)
+        except ValidationError as exc:
+            # Only the fields: the values can hold contract text.
+            fields = sorted({".".join(map(str, e["loc"])) or e["type"] for e in exc.errors()})
+            log.error("Run %s: finding %s was reduced, bad %s", run_id, item.finding_id, fields)
+        rule = self._rule(item)
+        why = "ContractIQ could not record the result for this text, so a person must assess it."
+        failed = _check(item.finding_id, CheckName.ASSESSMENT_COMPLETED, "CODE", False, why)
+        reduced = item.model_copy(
+            update={
+                "verdict": Verdict.NEEDS_CLARIFICATION if rule else Verdict.UNMAPPED,
+                "summary": " ".join(filter(None, [why, tidy(item.summary)])),
+                "readings": item.readings if rule and rule.clarification else [],
+                "checks": [*item.checks, failed],
+                "slots": [],
+            }
+        )
+        return self._bundle(run_id, reduced)
 
     def _bundle(self, run_id: str, item: ReviewItem) -> FindingBundle:
         rule = self._rule(item)
@@ -552,8 +663,69 @@ class ReviewWorkflow:
             ),
         )
 
+    def _is_high(self, item: ReviewItem) -> bool:
+        rule = self._rule(item)
+        return rule is not None and rule.severity == Severity.HIGH
+
+    def _groups(
+        self,
+        contract: ContractDocument,
+        items: list,
+        provision_of: Callable[[Any], Provision],
+        chosen: list[int] | None = None,
+        max_items: int = GROUP,
+    ) -> list[list[int]]:
+        """Positions of the items that share a request."""
+
+        def size(indexes: list[int]) -> int:
+            provisions = [provision_of(items[i]) for i in indexes]
+            context = clause_contexts(contract, provisions)
+            drafts = [getattr(items[i], "replacement", None) or "" for i in indexes]
+            quotes = [p.evidence.text for p in provisions]
+            return sum(map(len, [*context.values(), *quotes, *drafts]))
+
+        positions = list(range(len(items))) if chosen is None else chosen
+        return make_groups(positions, size, GROUP_CHARS, max_items)
+
+    def _ask_each(
+        self, items: list, ask: Callable[[list], AgentCall], groups: list[list[int]]
+    ) -> list[Reply]:
+        """One reply per item. Items left out or answered twice are asked again, and a group that
+        fails is divided, a fixed number of times. What is still missing is reported as such."""
+        replies: list[Reply] = [Reply(error="it was not asked")] * len(items)
+        for _ in range(MAX_SPLITS + 1):
+            if not groups:
+                break
+            calls = self._parallel(
+                [lambda g=g: ask([(f"p{i + 1}", items[i]) for i in g]) for g in groups]
+            )
+            again: list[list[int]] = []
+            for group, call in zip(groups, calls, strict=True):
+                if call.result is None:
+                    for i in group:
+                        replies[i] = Reply(error=call.error)
+                    if len(group) > 1:
+                        middle = len(group) // 2
+                        again += [group[:middle], group[middle:]]
+                    continue
+                found = call.result.parsed.items
+                missing = []
+                for i in group:
+                    own = [f for f in found if f.ref == f"p{i + 1}"]
+                    if len(own) == 1:
+                        replies[i] = Reply(own[0])
+                    else:
+                        replies[i] = Reply(error="the agent did not answer for this term")
+                        missing.append(i)
+                if missing:
+                    again.append(missing)
+            groups = again
+        return replies
+
     def _parallel(self, tasks: Iterable[Callable[[], AgentCall]]) -> list[AgentCall]:
-        """Run agent calls at once. The database is touched only from this thread."""
+        """Run agent calls at once. The store is written to only from this thread."""
+        tasks = list(tasks)
+        self._progress(0, len(tasks))
         with ThreadPoolExecutor(self._concurrency) as pool:
             # Copying the context keeps each call under the right parent in the trace.
             futures = [pool.submit(contextvars.copy_context().run, task) for task in tasks]
@@ -561,6 +733,7 @@ class ReviewWorkflow:
                 calls = []
                 for future in futures:
                     calls.append(future.result())
+                    self._progress(len(calls), len(tasks))
                     repo.save_stage(self._store, calls[-1].record)
                 return calls
             except BaseException:

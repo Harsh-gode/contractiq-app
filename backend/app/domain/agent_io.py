@@ -1,8 +1,14 @@
 """Schemas the LLM fills in. Treat every value as untrusted until code checks it."""
 
-from typing import Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    WrapValidator,
+)
 
 from app.domain.enums import Topic, Verdict
 
@@ -27,33 +33,72 @@ class ExtractionOutput(AgentOutput):
     provisions: list[ExtractedProvision]
 
 
-class AssessmentOutput(AgentOutput):
+AgentVerdict = Literal[
+    Verdict.COMPLIANT, Verdict.NON_COMPLIANT, Verdict.UNMAPPED, Verdict.NEEDS_CLARIFICATION
+]
+
+
+# Each answer below covers several items. `ref` says which one, and code checks that every item
+# was answered exactly once.
+
+
+def _usable(items: Any, validate: ValidatorFunctionWrapHandler) -> list:
+    """Every item must still be valid. A bad one is left out, so it is asked for again like any
+    missing item, instead of costing its neighbours their answers."""
+    if not isinstance(items, list):
+        return validate(items)
+    good: list = []
+    for item in items:
+        try:
+            good += validate([item])
+        except ValidationError:
+            continue
+    return good if good or not items else validate(items)
+
+
+class AssessmentItem(AgentOutput):
+    ref: str
     rule_id: str | None
-    verdict: Literal[
-        Verdict.COMPLIANT, Verdict.NON_COMPLIANT, Verdict.UNMAPPED, Verdict.NEEDS_CLARIFICATION
-    ]
+    verdict: AgentVerdict
     rationale: str
 
 
-class RedlineOutput(AgentOutput):
+class AssessmentOutput(AgentOutput):
+    items: Annotated[list[AssessmentItem], WrapValidator(_usable)]
+
+
+class RedlineItem(AgentOutput):
+    ref: str
     replacement_text: str
     explanation: str
 
 
-class BlindVerdictOutput(AgentOutput):
+class RedlineOutput(AgentOutput):
+    items: Annotated[list[RedlineItem], WrapValidator(_usable)]
+
+
+class BlindVerdictItem(AgentOutput):
     """Validator output, produced without seeing the assessor's verdict."""
 
+    ref: str
     quote_supports_topic: bool
     facts: list[ExtractedFact]
     rule_id: str | None
-    verdict: Literal[
-        Verdict.COMPLIANT, Verdict.NON_COMPLIANT, Verdict.UNMAPPED, Verdict.NEEDS_CLARIFICATION
-    ]
+    verdict: AgentVerdict
     rationale: str
 
 
-class RedlineReviewOutput(AgentOutput):
+class BlindVerdictOutput(AgentOutput):
+    items: Annotated[list[BlindVerdictItem], WrapValidator(_usable)]
+
+
+class RedlineReviewItem(AgentOutput):
+    ref: str
     facts: list[ExtractedFact]
     satisfies_rule: bool
     changes_unrelated_terms: bool
     rationale: str
+
+
+class RedlineReviewOutput(AgentOutput):
+    items: Annotated[list[RedlineReviewItem], WrapValidator(_usable)]

@@ -4,7 +4,7 @@ setlocal
 cd /d "%~dp0"
 
 if not exist backend\.env (
-  copy .env.example backend\.env >nul
+  copy backend\.env.example backend\.env >nul
   echo Created backend\.env. Add your GROQ_API_KEY to it, then run start.bat again.
   pause
   exit /b 1

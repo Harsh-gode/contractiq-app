@@ -42,6 +42,30 @@ class Record(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+# --- Accounts -------------------------------------------------------------
+
+
+class User(Record):
+    id: str = Field(default_factory=new_id)
+    email: NonEmpty
+    name: NonEmpty
+    password_hash: NonEmpty
+    created_at: datetime = Field(default_factory=now)
+
+
+class Session(Record):
+    id: str  # a hash of the token, which only the browser holds
+    user_id: str
+    expires_at: datetime
+
+
+class Usage(Record):
+    """One review counted towards the daily limit. It outlives the review and names nobody."""
+
+    id: str  # the run ID
+    at: datetime = Field(default_factory=now)
+
+
 # --- Contract -------------------------------------------------------------
 
 
@@ -60,12 +84,22 @@ class Clause(Record):
         return self
 
 
+class PageStart(Record):
+    """Where a page begins in the canonical text. Only PDFs have pages."""
+
+    page: int = Field(ge=1)
+    start: int = Field(ge=0)
+
+
 class ContractDocument(Record):
     id: str = Field(default_factory=new_id)
+    owner_id: str | None = None  # nobody can open a contract without an owner
     filename: NonEmpty
     sha256: NonEmpty
     canonical_text: Verbatim
     clauses: list[Clause] = Field(min_length=1)
+    pages: list[PageStart] = []
+    warnings: list[str] = []  # what the reader should check in the extracted text
     uploaded_at: datetime = Field(default_factory=now)
 
     @model_validator(mode="after")
@@ -75,6 +109,9 @@ class ContractDocument(Record):
         if any(c.end > len(self.canonical_text) for c in self.clauses):
             raise ValueError("clause extends past the contract text")
         return self
+
+    def page_at(self, offset: int) -> int | None:
+        return max((p.page for p in self.pages if p.start <= offset), default=None)
 
 
 class SourceSpan(Record):
@@ -315,6 +352,7 @@ class CompleteRequest(Record):
 class ReviewDecision(DecisionRequest):
     id: str = Field(default_factory=new_id)
     finding_id: str
+    account: str | None = None  # who was signed in; the reviewer name is typed
     policy_warnings: list[str] = []
     decided_at: datetime = Field(default_factory=now)
 
@@ -325,7 +363,21 @@ class Run(Record):
     playbook_version: NonEmpty
     status: RunStatus = RunStatus.QUEUED
     error: str | None = None
+    error_code: str | None = None
+    retryable: bool = False
+    retry_at: datetime | None = None  # a retry before this moment cannot succeed
     created_at: datetime = Field(default_factory=now)
+
+
+class SavedAnswer(Record):
+    """A finished agent answer, kept so that a stopped review can carry on. Removed at the end."""
+
+    id: str
+    contract_id: str
+    answer: dict
+    model: str
+    input_tokens: int
+    output_tokens: int
 
 
 class StageExecution(Record):

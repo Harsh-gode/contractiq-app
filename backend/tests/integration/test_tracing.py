@@ -48,20 +48,20 @@ def trace_run(store):
     server.server_close()
 
 
-def test_one_trace_links_stages_agents_tools_and_generations(trace_run, store):
+def test_one_trace_links_stages_agents_and_generations(trace_run, store):
     run, tracer, spans = trace_run(False)
     trace_id = tracer.trace_id(run.id)
     assert {format(s.context.trace_id, "032x") for s in spans} == {trace_id}
     names = {s.name for s in spans}
     assert {"contract-review", "stage.extract", "stage.verify_evidence", "stage.assess",
             "stage.redline", "stage.validate", "stage.finalize", "assessor",
-            "assessor.groq", "lookup_playbook_rules", "validator", "redline_validator"} <= names
+            "assessor.groq", "validator", "redline_validator"} <= names
 
     by_id = {s.context.span_id: s for s in spans}
     parents = {(s.name, by_id[s.parent.span_id].name) for s in spans if s.parent
                and s.parent.span_id in by_id}
     assert {("stage.assess", "contract-review"), ("assessor", "stage.assess"),
-            ("assessor.groq", "assessor"), ("lookup_playbook_rules", "assessor")} <= parents
+            ("assessor.groq", "assessor")} <= parents
     generation = next(s for s in spans if s.name == "assessor.groq")
     assert '"input": 100' in generation.attributes["langfuse.observation.usage_details"]
     started = [e for e in repo.list_audit(store, run.id) if e.event_type == "TRACE_STARTED"]

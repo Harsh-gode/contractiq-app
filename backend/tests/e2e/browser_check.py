@@ -16,10 +16,13 @@ from pathlib import Path
 import uvicorn
 from playwright.sync_api import expect, sync_playwright
 
+import textwrap
+
 from app.api.routes import SAMPLE
 from app.core.config import Settings
 from app.main import create_app
-from tests.scripted_model import serve
+from tests.pdfs import IMAGE, make_pdf
+from tests.scripted_model import Failure, serve
 
 
 def start(app, port):
@@ -30,9 +33,18 @@ def start(app, port):
     return server
 
 
+def sign_up(page, name="Asha Rao", email="asha@example.com", password="a long test password"):
+    page.get_by_role("button", name="Create an account").click()
+    page.get_by_label("Name").fill(name)
+    page.get_by_label("Email").fill(email)
+    page.get_by_label("Password").fill(password)
+    page.get_by_role("button", name="Create account").click()
+    expect(page.get_by_role("heading", name="Review a contract")).to_be_visible()
+
+
 def main(shots: Path) -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    model_server = serve(0, delay=0.25)
+    model_server = serve(0, delay=1.8)
     threading.Thread(target=model_server.serve_forever, daemon=True).start()
     settings = Settings(
         groq_api_key="test",
@@ -41,27 +53,59 @@ def main(shots: Path) -> None:
     )
     start(create_app(settings), 8791)
     start(create_app(Settings()), 8792)
+    used_up = Failure(429, text="Limit reached on tokens per day (TPD).", headers={"retry-after": "7200"})
+    quota_server = serve(0, lambda body: used_up)
+    threading.Thread(target=quota_server.serve_forever, daemon=True).start()
+    start(
+        create_app(Settings(groq_api_key="x", groq_base_url=f"http://127.0.0.1:{quota_server.server_port}")),
+        8793,
+    )
+    text = SAMPLE.read_text(encoding="utf-8").strip().split("\n")
+    contract_pdf = make_pdf([[w for p in part for w in textwrap.wrap(p, 95)] for part in (text[:6], text[6:])])
+
+    def pdf(name: str, data: bytes) -> dict:
+        return {"name": name, "mimeType": "application/pdf", "buffer": data}
 
     with sync_playwright() as p:
         browser = p.chromium.launch(channel="chrome")
         page = browser.new_page(viewport={"width": 1440, "height": 900})
         problems: list[str] = []
         page.on("pageerror", lambda e: problems.append(str(e)))
+        page.on(
+            "console",
+            lambda m: "Content Security Policy" in m.text and problems.append(m.text),
+        )
 
         def shot(name: str, full: bool = False) -> None:
             page.screenshot(path=shots / f"{name}.png", full_page=full)
 
         page.goto("http://127.0.0.1:8791/")
+        expect(page.get_by_text("not a substitute for qualified")).to_be_visible()
+        shot("0-welcome")
+        sign_up(page)
         expect(page.get_by_text("No reviews yet")).to_be_visible()
 
-        # A bad file is explained, then a good one starts a review
-        bad = {"name": "scan.pdf", "mimeType": "application/pdf", "buffer": b"%PDF"}
-        page.get_by_label("Contract file").set_input_files(bad)
-        expect(page.get_by_text("Upload a .docx or .txt file.")).to_be_visible()
-        page.get_by_label("Contract file").set_input_files(SAMPLE)
+        # Bad files are explained, then a good PDF is previewed before the review starts
+        upload = page.get_by_label("Contract file")
+        upload.set_input_files({"name": "a.rtf", "mimeType": "text/rtf", "buffer": b"x"})
+        expect(page.get_by_text("Upload a .pdf, .docx or .txt file.")).to_be_visible()
+        upload.set_input_files(pdf("fake.pdf", b"not a pdf"))
+        expect(page.get_by_text("This file is not a PDF")).to_be_visible()
+        upload.set_input_files(pdf("scan.pdf", make_pdf([[IMAGE]])))
+        expect(page.get_by_text("no selectable text")).to_be_visible()
+        upload.set_input_files(pdf("large.pdf", b"x" * 10_000_001))
+        expect(page.get_by_text("larger than 10 MB")).to_be_visible()
+        upload.set_input_files(pdf("contract.pdf", contract_pdf))
+        expect(page.get_by_role("heading", name="Check the extracted text")).to_be_visible()
+        expect(page.get_by_text("2 pages · 10 clauses")).to_be_visible()
+        expect(page.get_by_label("Extracted text").get_by_text("Page 2")).to_be_visible()
+        shot("2-preview")
+        preview_url = page.url
+        page.get_by_role("button", name="Start review").click()
         expect(page.get_by_role("heading", name="Reviewing the contract")).to_be_visible()
         page.wait_for_timeout(1700)
         shot("2-progress")
+        expect(page.get_by_text(re.compile(r"\d+ of \d+ done"))).to_be_visible(timeout=15_000)
         expect(page.get_by_text("11 of 13 findings left")).to_be_visible(timeout=40_000)
         run_url = page.url
 
@@ -72,6 +116,9 @@ def main(shots: Path) -> None:
         shot("3-liability-ambiguity")
         page.get_by_label("The cap must be at least 12 months").check()
         expect(page.get_by_text("Draft replacement")).to_be_visible()
+        expect(page.get_by_text("Uncertain result.")).to_be_visible()
+        expect(page.get_by_label("Reviewer")).to_have_value("Asha Rao")
+        page.get_by_label("Reviewer").fill("")
         page.get_by_role("button", name="Accept", exact=True).click()
         expect(page.get_by_text("Enter your name in the Reviewer box")).to_be_visible()
         page.get_by_label("Reviewer").fill("Asha Rao")
@@ -81,6 +128,7 @@ def main(shots: Path) -> None:
         shot("4-decision-recorded")
 
         nav.get_by_role("button", name="Termination notice").click()
+        expect(page.get_by_text("Contract wording, clause 3, page 1")).to_be_visible()
         page.wait_for_timeout(200)
         assert page.evaluate("window.scrollY") == 0, "selecting a finding scrolled the page"
         expect(page.get_by_role("button", name="Complete review")).to_be_in_viewport()
@@ -138,7 +186,7 @@ def main(shots: Path) -> None:
 
         # Narrow screens must not scroll sideways
         page.set_viewport_size({"width": 390, "height": 844})
-        for url in ("http://127.0.0.1:8791/", run_url, f"{run_url}/report"):
+        for url in ("http://127.0.0.1:8791/", "http://127.0.0.1:8791/account", preview_url, run_url, f"{run_url}/report"):
             page.goto(url)
             page.wait_for_load_state("networkidle")
             width = page.evaluate("document.documentElement.scrollWidth")
@@ -152,8 +200,18 @@ def main(shots: Path) -> None:
         page.goto("http://127.0.0.1:8791/runs/missing")
         expect(page.get_by_text("run missing not found")).to_be_visible()
         page.goto("http://127.0.0.1:8792/")
+        sign_up(page)
         expect(page.get_by_text("New reviews are switched off")).to_be_visible()
         expect(page.get_by_role("button", name="Choose a file")).to_be_disabled()
+
+        # When the daily quota is gone, no retry is offered until it can work
+        page.goto("http://127.0.0.1:8793/")
+        sign_up(page)
+        page.get_by_role("button", name="Use the sample contract").click()
+        expect(page.get_by_text("daily limit for this account has been used up")).to_be_visible(timeout=15_000)
+        expect(page.get_by_role("button", name="Resume review")).to_be_disabled()
+        expect(page.get_by_text("You can resume after")).to_be_visible()
+        shot("7-quota")
 
         assert not problems, problems
         browser.close()

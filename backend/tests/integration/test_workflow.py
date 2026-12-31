@@ -267,7 +267,7 @@ def test_every_agent_call_is_logged(review, store):
     llm = ScriptedLLM()
     run, _, _, _ = review(llm)
     stages = [s for s in repo.list_stages(store, run.id) if s.actor.startswith("agent:")]
-    assert len(stages) == len(llm.calls)
+    assert len(stages) == len(llm.requests)
     assert all(s.prompt_version and s.input and s.output for s in stages)
     assessed = next(s for s in stages if s.stage == "assessment")
-    assert assessed.output["tool_calls"][0]["tool"] == "lookup_playbook_rules"
+    assert len(assessed.input["playbook"]) == 7 and assessed.output["answer"]["items"]

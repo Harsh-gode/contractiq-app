@@ -1,5 +1,4 @@
 import pytest
-from fastapi.testclient import TestClient
 
 from app.store import repository as repo
 from app.domain.enums import EscalationReason
@@ -8,6 +7,7 @@ from app.core.config import Settings
 from app.main import create_app
 from app.playbook.loader import load_playbook
 from app.review.service import DecisionError, record_decision
+from tests.clients import signed_in
 from tests.factories import (
     CASES,
     advance_to_review,
@@ -21,7 +21,7 @@ from tests.factories import (
 @pytest.fixture
 def review(store):
     run, bundles = seed_reviewable_run(store)
-    with TestClient(create_app(Settings(), store=store)) as client:
+    with signed_in(create_app(Settings(), store=store)) as client:
 
         def decide(name, action, **fields):
             body = {"reviewer": "Asha", "action": action, **fields}

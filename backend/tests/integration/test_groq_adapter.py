@@ -7,15 +7,17 @@ This proves request format and error handling. It says nothing about real model 
 import logging
 import threading
 import time
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from pathlib import Path
 
 import pytest
 
 from app.core.config import Settings
 from app.core.observability import Tracer
-from app.domain.agent_io import AssessmentOutput
+from app.domain.agent_io import AgentOutput, AgentVerdict
 from app.llm.base import LLMOutputError, LLMUnavailable
-from app.llm.groq import GroqLLM
+from app.llm.groq import FAILURES, GroqLLM
 from app.playbook.loader import load_playbook
 from app.playbook.tool import lookup_tool
 from tests.scripted_model import (
@@ -27,8 +29,20 @@ from tests.scripted_model import (
     tool_message,
 )
 
+
+class AssessmentOutput(AgentOutput):
+    rule_id: str | None
+    verdict: AgentVerdict
+    rationale: str
+
+
 PAYLOAD = {"topic": "PAYMENT_TERMS", "quote": "Customer shall pay each invoice within 15 days."}
 KEY = "gsk_test_do_not_leak"
+
+
+@pytest.fixture(autouse=True)
+def quick_backoff(monkeypatch):
+    monkeypatch.setattr("app.llm.groq.BACKOFF", 0.01)
 
 
 @pytest.fixture
@@ -44,14 +58,13 @@ def ask():
 
         server = serve(0, record)
         servers.append(server)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         settings = Settings(
             groq_api_key=KEY,
             groq_base_url=f"http://127.0.0.1:{server.server_port}/openai/v1",
             **options,
         )
         llm = GroqLLM(settings, Tracer())
-        llm._client = llm._client.with_options(max_retries=0)
         used = (lookup_tool(load_playbook()),) if tools else ()
 
         def call():
@@ -60,6 +73,7 @@ def ask():
                 schema=AssessmentOutput, tools=used,
             )
 
+        call.llm = llm
         return call, requests
 
     yield run
@@ -158,12 +172,35 @@ def test_endless_tool_use_is_stopped(ask):
 
 @pytest.mark.parametrize(
     ("status", "text"),
-    [(401, "API key"), (403, "may not use"), (404, "not found"), (429, "rate limit"),
-     (500, "500"), (413, "too large"), (400, "400")],
+    [(401, "API key"), (403, "may not use"), (404, "not found"), (400, "400")],
 )
-def test_api_errors_stop_the_run_with_a_clear_message(ask, status, text):
+def test_setup_errors_stop_at_once_and_offer_no_retry(ask, status, text):
     call, requests = ask(status)
-    with pytest.raises(LLMUnavailable, match=text):
+    with pytest.raises(LLMUnavailable, match=text) as caught:
+        call()
+    assert len(requests) == 1
+    assert (caught.value.code, caught.value.retryable) == ("configuration", False)
+
+
+@pytest.mark.parametrize("status", [500, 502, 503])
+def test_outages_are_retried_a_fixed_number_of_times(ask, status):
+    call, requests = ask(status)
+    with pytest.raises(LLMUnavailable, match=str(status)) as caught:
+        call()
+    assert len(requests) == FAILURES
+    assert (caught.value.code, caught.value.retryable) == ("provider_unavailable", True)
+
+
+def test_a_short_outage_is_survived(ask):
+    replies = [503, 500]
+    call, requests = ask(lambda body: replies.pop() if replies else default_reply(body))
+    assert call().parsed.rule_id == "P-06"
+    assert len(requests) == 4
+
+
+def test_a_request_that_is_too_large_is_not_repeated(ask):
+    call, requests = ask(413)
+    with pytest.raises(LLMOutputError, match="too large"):
         call()
     assert len(requests) == 1
 
@@ -171,7 +208,6 @@ def test_api_errors_stop_the_run_with_a_clear_message(ask, status, text):
 def test_unreachable_server():
     settings = Settings(groq_api_key=KEY, groq_base_url="http://127.0.0.1:9/openai/v1")
     llm = GroqLLM(settings, Tracer())
-    llm._client = llm._client.with_options(max_retries=0)
     with pytest.raises(LLMUnavailable, match="could not be reached"):
         llm.run(agent="assessor", system="x", payload={}, schema=AssessmentOutput)
 
@@ -181,12 +217,11 @@ def test_timeout_is_reported(ask):
         time.sleep(1)
         return default_reply(body)
 
-    call, _ = ask(slow)
-    llm = call.__closure__  # the adapter is private to the fixture, so shorten its client timeout
-    adapter = next(c.cell_contents for c in llm if isinstance(c.cell_contents, GroqLLM))
-    adapter._client = adapter._client.with_options(timeout=0.2)
-    with pytest.raises(LLMUnavailable, match="could not be reached"):
+    call, requests = ask(slow)
+    call.llm._client = call.llm._client.with_options(timeout=0.2)
+    with pytest.raises(LLMUnavailable, match="too long to answer"):
         call()
+    assert len(requests) == FAILURES
 
 
 def test_per_minute_limit_is_waited_out(ask):
@@ -197,11 +232,91 @@ def test_per_minute_limit_is_waited_out(ask):
     assert len(requests) == 3 and time.monotonic() - started >= 0.3
 
 
-def test_daily_limit_stops_at_once_and_says_when_to_return(ask):
-    call, requests = ask(Failure(429, headers={"retry-after": "7200"}))
-    with pytest.raises(LLMUnavailable, match="daily rate limit.*2 hours"):
+DAY = "Rate limit reached in organization org_x on tokens per day (TPD): Limit 200000, Used 199990."
+MINUTE = "Rate limit reached in organization org_x on tokens per minute (TPM): Limit 8000."
+
+
+@pytest.mark.parametrize(
+    ("failure", "minutes", "text"),
+    [
+        (Failure(429, text=DAY, headers={"retry-after": "7200"}), 120, "2 hours"),
+        # Daily limits free up gradually, so the wait can be short. It is still the daily limit.
+        (Failure(429, text=DAY, headers={"retry-after": "20"}), 1 / 3, "20 seconds"),
+        (Failure(429, text=DAY + " Please try again in 1h2m3.5s."), 62, "62 minutes"),
+        (Failure(429, text=DAY), 15, "did not say"),
+        (Failure(429, headers={"x-ratelimit-remaining-requests": "0", "retry-after": "600"}), 10, "10 min"),
+    ],
+)
+def test_daily_limit_stops_at_once_and_blocks_later_requests(ask, failure, minutes, text):
+    call, requests = ask(failure)
+    with pytest.raises(LLMUnavailable, match=f"daily limit.*{text}") as caught:
         call()
-    assert len(requests) == 1
+    assert caught.value.code == "daily_quota" and "org_x" not in str(caught.value)
+    wait = (caught.value.retry_at - datetime.now(UTC)).total_seconds() / 60
+    assert wait == pytest.approx(minutes, abs=0.2)
+    with pytest.raises(LLMUnavailable, match="daily limit"):
+        call()
+    assert len(requests) == 1  # the second call never reached Groq
+
+
+def test_a_long_wait_alone_is_not_called_a_daily_limit(ask):
+    call, requests = ask(Failure(429, text=MINUTE, headers={"retry-after": "7200"}))
+    with pytest.raises(LLMUnavailable, match="asked for a pause of about 2 hours") as caught:
+        call()
+    assert caught.value.code == "rate_limited" and "daily" not in str(caught.value)
+    assert len(requests) == 1 and call.llm.quota_block() is None
+
+
+def test_missing_retry_after_backs_off_then_gives_up(ask):
+    call, requests = ask(429)
+    with pytest.raises(LLMUnavailable, match="limiting requests"):
+        call()
+    assert len(requests) == FAILURES
+
+
+def test_retry_after_can_be_a_date(ask):
+    when = format_datetime(datetime.now(UTC) + timedelta(hours=3), usegmt=True)
+    call, _ = ask(Failure(429, headers={"retry-after": when}))
+    with pytest.raises(LLMUnavailable, match="3 hours"):
+        call()
+
+
+def test_one_rate_limit_pauses_every_thread(ask):
+    """The SDK's own retries used to hide the limit from the other threads."""
+    times, lock = [], threading.Lock()
+
+    def limited(body):
+        with lock:
+            times.append(time.monotonic())
+            first = len(times) == 1
+        return Failure(429, headers={"retry-after": "1"}) if first else default_reply(body)
+
+    call, _ = ask(limited, tools=False)
+    threads = [threading.Thread(target=call) for _ in range(4)]
+    threads[0].start()
+    time.sleep(0.4)
+    for thread in threads[1:]:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(times) == 5 and min(times[1:]) - times[0] >= 1
+
+
+def test_waiting_is_bounded_and_ends_at_shutdown(ask, monkeypatch):
+    monkeypatch.setattr("app.llm.groq.REQUEST_BUDGET", 0.5)
+    call, requests = ask(Failure(429, headers={"retry-after": "0.2"}))
+    started = time.monotonic()
+    with pytest.raises(LLMUnavailable):
+        call()
+    assert time.monotonic() - started < 2 and len(requests) <= 4
+
+    monkeypatch.setattr("app.llm.groq.REQUEST_BUDGET", 60)
+    call, _ = ask(Failure(429, headers={"retry-after": "30"}))
+    threading.Timer(0.3, lambda: call.llm.close()).start()
+    started = time.monotonic()
+    with pytest.raises(LLMUnavailable, match="shutting down"):
+        call()
+    assert time.monotonic() - started < 2
 
 
 @pytest.mark.parametrize(

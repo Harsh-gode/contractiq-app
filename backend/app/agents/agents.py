@@ -1,7 +1,9 @@
 """The five model-backed roles. Each builds a structured input and returns a validated output."""
 
 import hashlib
+import json
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -16,16 +18,31 @@ from app.domain.agent_io import (
     RedlineReviewOutput,
 )
 from app.domain.models import ContractDocument, Playbook, Provision, StageExecution
-from app.llm.base import LLM, LLMOutputError, LLMResult, Tool
-from app.playbook.tool import lookup_tool, rule_for_agent
+from app.llm.base import LLM, LLMOutputError, LLMResult
+from app.pipeline.batching import Batch
+from app.pipeline.saved import SavedAnswers
+from app.playbook.tool import rule_for_agent
 
 PROMPTS = Path(__file__).parent / "prompts"
+MAX_CLAUSE = 3_000  # characters; a longer clause is sent as an excerpt
+MARGIN = 1_000  # characters of a long clause kept on each side of the provisions
+MAX_OPENING = 1_500
 
 
 @lru_cache
 def load_prompt(name: str) -> tuple[str, str]:
     text = (PROMPTS / f"{name}.md").read_text(encoding="utf-8")
     return text, hashlib.sha256(text.encode()).hexdigest()[:10]
+
+
+@dataclass(frozen=True)
+class Draft:
+    """One redline to write or, once it has a replacement, to check."""
+
+    provision: Provision
+    requirement: dict
+    problems: tuple[str, ...] = ()
+    replacement: str | None = None
 
 
 @dataclass
@@ -38,22 +55,34 @@ class AgentCall[T: BaseModel]:
 
 
 class Agents:
-    def __init__(self, llm: LLM, playbook: Playbook) -> None:
+    """`saved` keeps usable results by request, so a review that stopped can carry on.
+
+    `guard` is called before each request and raises if the review must stop.
+    """
+
+    def __init__(
+        self,
+        llm: LLM,
+        playbook: Playbook,
+        saved: SavedAnswers | None = None,
+        guard: Callable[[], None] = lambda: None,
+    ) -> None:
         self._llm = llm
         self._playbook = playbook
+        self._saved = saved
+        self._guard = guard
 
     def extract(
-        self, run_id: str, contract: ContractDocument, problems: list[str]
+        self, run_id: str, contract: ContractDocument, batch: Batch, problems: list[str]
     ) -> AgentCall[ExtractionOutput]:
         payload = {
             "clauses": [
                 {
-                    "clause_id": c.id,
-                    "heading": c.heading,
-                    "text": contract.canonical_text[c.start : c.end],
+                    "clause_id": part.clause.id,
+                    "heading": part.clause.heading,
+                    "text": contract.canonical_text[part.start : part.end].strip(),
                 }
-                for c in contract.clauses
-                if c.kind == "CLAUSE"
+                for part in batch
             ]
         }
         if problems:
@@ -61,55 +90,46 @@ class Agents:
         return self._call(run_id, "extraction", "extractor", payload, ExtractionOutput)
 
     def assess(
-        self, run_id: str, contract: ContractDocument, provision: Provision
+        self, run_id: str, contract: ContractDocument, group: list[tuple[str, Provision]]
     ) -> AgentCall[AssessmentOutput]:
-        payload = _provision_payload(contract, provision)
-        tools = (lookup_tool(self._playbook),)
-        return self._call(run_id, "assessment", "assessor", payload, AssessmentOutput, tools)
+        payload = self._judging_payload(contract, group)
+        return self._call(run_id, "assessment", "assessor", payload, AssessmentOutput)
 
     def validate(
-        self, run_id: str, contract: ContractDocument, provision: Provision
+        self, run_id: str, contract: ContractDocument, group: list[tuple[str, Provision]]
     ) -> AgentCall[BlindVerdictOutput]:
-        payload = _provision_payload(contract, provision)
-        payload["playbook"] = [rule_for_agent(r) for r in self._playbook.rules]
+        """The same input as the assessor's. The first verdict is never part of it."""
+        payload = self._judging_payload(contract, group)
         return self._call(run_id, "validation", "validator", payload, BlindVerdictOutput)
 
     def redline(
-        self,
-        run_id: str,
-        contract: ContractDocument,
-        provision: Provision,
-        requirement: dict,
-        problems: list[str],
+        self, run_id: str, contract: ContractDocument, group: list[tuple[str, Draft]]
     ) -> AgentCall[RedlineOutput]:
-        payload = {
-            "original": provision.evidence.text,
-            "clause": _clause_text(contract, provision),
-            "contract_opening": _opening(contract),
-            **requirement,
-        }
-        if problems:
-            payload["problems"] = problems
+        payload = _drafting_payload(contract, group)
         return self._call(run_id, "redlining", "redliner", payload, RedlineOutput)
 
     def validate_redline(
-        self,
-        run_id: str,
-        contract: ContractDocument,
-        provision: Provision,
-        requirement: dict,
-        replacement: str,
+        self, run_id: str, contract: ContractDocument, group: list[tuple[str, Draft]]
     ) -> AgentCall[RedlineReviewOutput]:
-        payload = {
-            "original": provision.evidence.text,
-            "replacement": replacement,
-            "clause": _clause_text(contract, provision),
-            "contract_opening": _opening(contract),
-            **requirement,
-        }
+        payload = _drafting_payload(contract, group)
         return self._call(
             run_id, "redline_validation", "redline_validator", payload, RedlineReviewOutput
         )
+
+    def _judging_payload(
+        self, contract: ContractDocument, group: list[tuple[str, Provision]]
+    ) -> dict:
+        # The part that never changes comes first, because Groq caches a repeated beginning.
+        clauses, ids = _contexts(contract, group)
+        return {
+            "playbook": [rule_for_agent(r) for r in self._playbook.rules],
+            "contract_opening": _opening(contract),
+            "clauses": clauses,
+            "provisions": [
+                {"ref": ref, "topic": p.topic, "clause_id": ids[ref], "quote": p.evidence.text}
+                for ref, p in group
+            ],
+        }
 
     def _call[T: BaseModel](
         self,
@@ -118,26 +138,28 @@ class Agents:
         prompt: str,
         payload: dict,
         schema: type[T],
-        tools: tuple[Tool, ...] = (),
     ) -> AgentCall[T]:
         system, version = load_prompt(prompt)
         started = time.perf_counter()
-        result, error = None, None
-        try:
-            result = self._llm.run(
-                agent=prompt, system=system, payload=payload, schema=schema, tools=tools
-            )
-        except LLMOutputError as exc:
-            error = str(exc)
+        key = hashlib.sha256(
+            json.dumps([prompt, version, payload], sort_keys=True).encode()
+        ).hexdigest()
+        result, error = self._saved.get(key, schema) if self._saved else None, None
+        reused = result is not None
+        if not reused:
+            self._guard()
+            try:
+                result = self._llm.run(agent=prompt, system=system, payload=payload, schema=schema)
+                # A partial answer is not kept, because it must be asked for again.
+                if self._saved and is_complete(payload, result.parsed):
+                    self._saved.put(key, result)
+            except LLMOutputError as exc:
+                error = str(exc)
         output = None
         if result:
-            output = {
-                "answer": result.parsed.model_dump(mode="json"),
-                "tool_calls": [
-                    {"tool": c.name, "input": c.input, "output": c.output}
-                    for c in result.tool_calls
-                ],
-            }
+            output = {"answer": result.parsed.model_dump(mode="json")}
+            if reused:
+                output["reused"] = True  # from an earlier attempt, so it cost nothing now
         record = StageExecution(
             run_id=run_id,
             stage=stage,
@@ -149,27 +171,69 @@ class Agents:
             provider=self._llm.provider,
             model=result.model if result else None,
             prompt_version=version,
-            input_tokens=result.input_tokens if result else None,
-            output_tokens=result.output_tokens if result else None,
+            input_tokens=(0 if reused else result.input_tokens) if result else None,
+            output_tokens=(0 if reused else result.output_tokens) if result else None,
             duration_ms=int((time.perf_counter() - started) * 1000),
         )
         return AgentCall(result, error, record)
 
 
+def is_complete(payload: dict, answer: BaseModel) -> bool:
+    asked = [i["ref"] for i in payload.get("provisions", payload.get("drafts", []))]
+    return not asked or sorted(asked) == sorted(i.ref for i in answer.items)
+
+
+def _drafting_payload(contract: ContractDocument, group: list[tuple[str, Draft]]) -> dict:
+    clauses, ids = _contexts(contract, [(ref, draft.provision) for ref, draft in group])
+    drafts = []
+    for ref, draft in group:
+        entry = {
+            "ref": ref,
+            "clause_id": ids[ref],
+            "original": draft.provision.evidence.text,
+            **draft.requirement,
+        }
+        if draft.replacement is not None:
+            entry["replacement"] = draft.replacement
+        elif draft.problems:
+            entry["problems"] = draft.problems
+        drafts.append(entry)
+    return {"contract_opening": _opening(contract), "clauses": clauses, "drafts": drafts}
+
+
 def _opening(contract: ContractDocument) -> str:
     preamble = [c for c in contract.clauses if c.kind == "PREAMBLE"]
-    return "\n".join(contract.canonical_text[c.start : c.end] for c in preamble)[:3000]
+    if not preamble:
+        return contract.canonical_text[:MAX_OPENING]
+    text = "\n".join(contract.canonical_text[c.start : c.end] for c in preamble)
+    return text[:MAX_OPENING]
 
 
-def _clause_text(contract: ContractDocument, provision: Provision) -> str:
-    clause = next(c for c in contract.clauses if c.id == provision.evidence.clause_id)
-    return contract.canonical_text[clause.start : clause.end]
+def _contexts(
+    contract: ContractDocument, group: list[tuple[str, Provision]]
+) -> tuple[list[dict], dict[str, str]]:
+    """The clauses around the provisions, each sent once, and which one belongs to each item."""
+    ids = {ref: p.evidence.clause_id for ref, p in group}
+    texts = clause_contexts(contract, [p for _, p in group])
+    return [{"clause_id": key, "text": text} for key, text in texts.items()], ids
 
 
-def _provision_payload(contract: ContractDocument, provision: Provision) -> dict:
-    return {
-        "topic": provision.topic,
-        "quote": provision.evidence.text,
-        "clause": _clause_text(contract, provision),
-        "contract_opening": _opening(contract),
-    }
+def clause_contexts(contract: ContractDocument, provisions: list[Provision]) -> dict[str, str]:
+    """The text of each clause used. From a very long one, only the part around the provisions,
+    marked as an excerpt."""
+    known = {c.id: c for c in contract.clauses}
+    texts = {}
+    for clause_id in dict.fromkeys(p.evidence.clause_id for p in provisions):
+        clause = known[clause_id]
+        start, end = clause.start, clause.end
+        if end - start > MAX_CLAUSE:
+            spans = [p.evidence for p in provisions if p.evidence.clause_id == clause_id]
+            start = max(start, min(s.start for s in spans) - MARGIN)
+            end = min(end, max(s.end for s in spans) + MARGIN)
+        text = contract.canonical_text[start:end]
+        for p in provisions:  # a very long quote is in the item itself, so it is not sent twice
+            if p.evidence.clause_id == clause_id and len(p.evidence.text) > MARGIN:
+                text = text.replace(p.evidence.text, "[the quoted text]")
+        before, after = start > clause.start, end < clause.end
+        texts[clause_id] = f"{'[...] ' if before else ''}{text}{' [...]' if after else ''}"
+    return texts

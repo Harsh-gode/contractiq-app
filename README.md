@@ -1,7 +1,9 @@
 # ContractIQ
 
 Reviews a vendor contract against a seven-rule playbook, quotes the exact wording behind every finding, drafts
-replacement language and leaves every decision to a person. Reviews are held in memory only.
+replacement language and leaves every decision to a person. Each user signs in and sees only their own contracts.
+
+ContractIQ is AI-assisted. It is **not a substitute for qualified legal advice**.
 
 Independent prototype for an internship assignment. Not affiliated with, or integrated into, any Zycus product.
 
@@ -9,9 +11,9 @@ Independent prototype for an internship assignment. Not affiliated with, or inte
 
 Needs Python 3.14, Node 26 and a Groq API key.
 
-1. Copy `.env.example` to `backend\.env` and set `GROQ_API_KEY`.
+1. Copy `backend\.env.example` to `backend\.env` and set `GROQ_API_KEY`.
 2. Double-click `start.bat`. The first start installs what is missing.
-3. Open http://localhost:5173 and choose a contract, or **Use the sample contract**.
+3. Open http://localhost:5173, create an account, and choose a contract or **Use the sample contract**.
 
 Or start the two parts yourself, in two PowerShell windows, from this folder:
 
@@ -30,7 +32,19 @@ cd frontend
 npm run dev
 ```
 
-**Reviews are kept in memory. Restarting the backend erases them**, so print or save the report first.
+On macOS or Linux, use `.venv/bin/python` in place of `.venv\Scripts\python`.
+
+Accounts and reviews are kept in `backend/data/contractiq.db`, which Git ignores. A restart keeps them, and a review that was
+cut off can be resumed. Each contract is deleted 30 days after upload, or when you delete it.
+
+## What it does
+
+1. Reads a PDF, Word or text file and shows the extracted text. Scanned PDFs are refused, because there is no OCR.
+2. Splits it into terms, matches every quote to the contract, and judges each term against the playbook.
+3. Has a second agent judge the same terms without seeing the first answer.
+4. Drafts wording for each deviation and checks the draft.
+5. Escalates whatever is uncertain or serious. You accept, edit or reject.
+6. Produces a report to print, save as PDF or download for Word.
 
 ## Test it
 
@@ -42,16 +56,17 @@ From `backend`:
 ..\.venv\Scripts\python -m tests.evals.live_check            # real Groq; one full review
 ..\.venv\Scripts\python -m tests.evals.live_check ..\samples\contracts\northwind_vendor_services_agreement.docx
 ..\.venv\Scripts\python -m tests.e2e.browser_check           # Chrome; first: pip install playwright, npm run build
+..\.venv\Scripts\python -m tests.e2e.account_check           # Chrome; accounts, deleting, exported files
 ```
 
-Only `live_check` says anything about real model answers. The other tests use a scripted stand-in.
+Only `live_check` says anything about real model answers. The other tests use a scripted stand-in. Details: `docs/TESTING.md`.
 
 ## Groq limits
 
 Groq publishes base limits of 10 requests and 8,000 tokens a minute, and 100 requests and 200,000 tokens a day, for
-`openai/gpt-oss-120b`. Your account's limits page shows your own. A full review needs about 50 requests, so expect it
-to take ten minutes or more, and **about two reviews a day**. The app waits out per-minute limits and explains daily
-ones.
+`openai/gpt-oss-120b`. Your account's limits page shows your own. The
+sample needs about 7 requests, and a contract of 36,700 characters about 60. Tokens usually run out before requests do. The
+app waits out per-minute limits, explains daily ones, and keeps finished steps so that a review can be resumed.
 
 ## Contents
 
@@ -61,4 +76,6 @@ ones.
 - `docs/ARCHITECTURE.md`: how it works, what is verified, known limits
 - `docs/DEMO.md`, `docs/PRESENTATION.md`: demo walkthrough and slide outline
 - `docs/BUILD_LOG.md`: what broke and how it was fixed
-- `docs/DEPLOYMENT.md`: Render and Vercel settings
+- `docs/SECURITY.md`: accounts, data handling and known gaps
+- `docs/TESTING.md`: what each check proves, and what is not proven
+- `docs/DEPLOYMENT.md`: Render and Vercel settings, checklist and rollback

@@ -8,7 +8,7 @@ The rules are in `backend/app/playbook/data/playbook_v1.json`.
 **Models read and draft. Code verifies and routes. People decide.**
 
 Models are used where language understanding is needed. Anything that can be checked exactly (does this quote
-exist, is 7 less than 30, was this rule really retrieved) is checked in code.
+exist, is 7 less than 30, does this rule exist) is checked in code.
 
 ## 2. Workflow
 
@@ -19,7 +19,8 @@ flowchart TD
     E --> G[verify_evidence - code]
     G -->|quotes or coverage failed, once| E
     G --> A[assess - agent plus code]
-    A <-->|lookup_playbook_rules| P[(Playbook tool)]
+    P[(Playbook)] --> A
+    P --> V
     A -->|deviations| R[redline - agent]
     A -->|none| V
     R --> V[validate - two blind agents plus code]
@@ -34,15 +35,17 @@ Pydantic records.
 
 | Stage | What happens | If it fails |
 |---|---|---|
-| Ingestion | DOCX or TXT becomes canonical text and numbered clauses | The file is refused with a reason |
-| extract | Agent returns provisions: clause, topic, quote, numbers | One retry with the problems listed |
+| Ingestion | PDF, DOCX or TXT becomes canonical text, numbered clauses and page references. The user checks the text before starting | The file is refused with a reason |
+| extract | Agent reads the contract in batches and returns provisions: clause, topic, quote, numbers | Unusable batch: divided up to twice, then the run stops rather than leave a gap. Bad quotes: that batch is retried once |
 | verify_evidence | Code finds each quote in the contract and checks that no sentence was skipped | The real clause is shown and the finding is escalated |
-| assess | Agent looks up the rule and judges; code settles numbers and rule references | Only that finding is escalated |
+| assess | Agent judges a group of terms against the whole playbook; code settles numbers and rule references | Missing answers are asked for again, then only those findings are escalated |
 | redline | Agent drafts wording for each deviation | Escalated as having no usable draft |
-| validate | One agent re-judges the provision blind, another checks the draft; code checks numbers and placeholders | One redraft, then escalated |
+| validate | One agent re-judges the provisions blind, another checks the draft; code checks numbers and placeholders | One redraft, then escalated |
 | finalize | Code applies the disposition policy and saves everything at once | The run fails and saves no findings |
 
-If Groq cannot be reached or rejects the key, the run stops with a clear message and can be started again.
+If Groq cannot be reached, hits its daily limit or rejects the key, the run stops and records an `error_code`, whether a retry
+can work (`retryable`) and from when (`retry_at`). Finished agent results are stored until the review ends, so a resumed review repeats none, even after
+a restart. A user can also stop a review and resume it.
 
 Clause 1 of the sample holds both renewal and termination terms. The unit of assessment is therefore a
 **provision** within a clause, not the clause itself.
@@ -55,7 +58,7 @@ at those offsets, never the model's string. If the quote is missing, or occurs m
 placed within its clause, it fails.
 
 **No invented rules.** Rule text comes from a versioned playbook file. Agents refer to rules by ID only, and an
-ID is accepted only if the lookup tool returned it during that run.
+ID is accepted only if it is in the playbook the agent was given.
 
 **Nothing skipped.** Two coverage checks run in code. Every sentence of every clause must belong to a finding, and
 every rule must be assessed or recorded as not addressed by the contract. The title and opening text are not assessed;
@@ -77,7 +80,7 @@ and does not edit the playbook.
 clarification describes the readings neutrally and is applied by code, not placed in the assessor's prompt.
 
 **Untrusted contract text.** Contracts may contain text aimed at the model. They are passed as delimited data,
-and the only agent tool is a read-only playbook lookup.
+and agents have no tools. The preview warns about wording that addresses an AI system.
 
 ## 4. Verdict, severity and disposition are separate
 
@@ -127,7 +130,7 @@ Every escalated deviation still arrives with draft language.
 
 ## 6. Independent validation
 
-Two separate agents, each in a fresh context:
+Two separate agents, each in a fresh context. High-severity terms are judged in groups of at most three:
 
 1. **Verdict validator.** Sees the quote, the clause and the whole playbook, but not the first verdict or reasoning. It
    judges the evidence, picks the rule and gives a verdict. Its numbers go through the same code as the first agent's.
@@ -165,24 +168,28 @@ If a model's quote cannot be found, the provision is saved with the whole clause
 **Run states:** `QUEUED -> EXTRACTING -> ASSESSING -> REDLINING -> VALIDATING -> AWAITING_REVIEW -> COMPLETED`,
 plus `FAILED`. A run completes only when every finding other than NO_ACTION has a decision.
 
-**Storage:** `backend/app/store/memory.py` keeps every record in Python dictionaries for the running session. Nothing is
-written to disk, and a restart clears it. Only a run's status can change; every other record is write-once and is copied
-on the way in and out. Changes are all-or-nothing, and each one adds its audit event at the same time.
+**Storage:** `backend/app/store/memory.py` keeps every record in Python dictionaries and writes each change through to one
+SQLite file before the request returns. The file is locked, so a second server process refuses to start on it. Only a run's status can change; every other record is write-once and is copied
+on the way in and out. Changes are all-or-nothing, in memory and in the file, and each one adds its audit event at the same time.
 
 ## 8. API
 
 | Method and path | Purpose |
 |---|---|
-| `POST /api/contracts` | Upload and parse |
+| `POST /api/auth/signup`, `/login`, `/logout` | Accounts. Every other route except health needs the bearer token |
+| `GET /api/account`, `POST /api/account/delete` | The signed-in user; delete the account and all its data |
+| `POST /api/contracts`, `GET /api/contracts` | Upload and parse, up to 10 MB; list your contracts |
+| `DELETE /api/contracts/{id}` | Delete a contract with everything made from it |
 | `POST /api/contracts/sample`, `GET /api/contracts/{id}` | Load the built-in sample; read a contract |
 | `POST /api/contracts/{id}/runs` | Start a run, returns 202 |
-| `GET /api/runs` | Past reviews |
+| `POST /api/runs/{id}/cancel` | Stop a review; it can be resumed |
+| `GET /api/runs` | Your past reviews |
 | `GET /api/runs/{id}` | Status and stage progress; the UI polls this |
 | `GET /api/runs/{id}/findings` | Findings, redlines and checks |
 | `POST /api/findings/{id}/decisions` | Record a human decision |
 | `GET /api/runs/{id}/audit` | Audit trail |
 | `POST /api/runs/{id}/complete` | Close a fully decided run |
-| `GET /api/runs/{id}/report` | Contract Risk Intelligence Report |
+| `GET /api/runs/{id}/report`, `/report.docx` | Contract Risk Intelligence Report, as data or for Word |
 | `GET /api/runs/{id}/stages` | Structured input and output of every agent call |
 | `GET /api/playbook`, `GET /api/health` | Active playbook; health check |
 
@@ -191,22 +198,27 @@ on the way in and out. Changes are all-or-nothing, and each one adds its audit e
 | Decision | Reason | Rejected alternative |
 |---|---|---|
 | LangGraph | Makes stages, branches and the two bounded retry loops explicit | Hand-written pipeline, the first proposal |
-| Fixed order, with tool use inside assessment | Auditable; no stage can be skipped | Autonomous supervisor agent |
-| Exact lookup by topic | Seven rules; retrieval misses would be silent | Vector database |
+| Fixed order, no agent tools | Auditable; no stage can be skipped | Autonomous supervisor agent |
+| The whole playbook in each request | Seven rules fit; a lookup cost one more request per term | Lookup tool, used earlier; vector database |
+| Several terms per request | Groq's base limit is 100 requests a day; the sample fell from 50 to 7 | One request per term |
 | Own quote grounding | Independent of the provider, and checked in code | Provider citations |
 | Small provider interface, one adapter at first | A second provider can be added without touching the agents | LiteLLM or similar |
 | Separate React and FastAPI servers on localhost | Vite passes `/api` calls to the backend; CORS allows only port 5173 | One server |
-| In-memory state | Nothing to install; losing history on restart is acceptable for a local demo | SQLite, used in an earlier version |
+| Memory plus one SQLite file | Survives restarts with no new service or dependency; enough for one process | Postgres, needed for more than one process |
+| Own accounts, standard-library hashing | No outside service, cost or new dependency | Hosted identity provider |
 | In-process background thread, one review at a time | Enough for single-instance demo traffic | Celery and Redis |
 
 **Models.** Every role uses `openai/gpt-oss-120b` on Groq through the official SDK; `GROQ_MODEL` changes it. A second
 provider is deferred.
 
-- Groq cannot combine tools with structured output, so the assessor makes two requests: a forced playbook lookup, then a
-  schema-bound answer. An assessment without a valid lookup is never accepted.
-- Unusable output is retried once, then the finding is escalated. No substitute answer is ever made up.
-- When Groq reports a per-minute limit, all agents pause together. A daily limit, a bad key or an outage stops the run
-  with a clear message.
+- Each answer in a group names its item. Code asks again for items that are missing or answered twice, and divides a group
+  that fails, up to twice. A group is sized so that prompt and answer stay under 8,000 tokens.
+- Unusable output is retried a fixed number of times, then the finding is escalated. No substitute answer is ever made up.
+- `GroqLLM._send` is the only retry layer; the SDK's own retries are off. A per-minute limit pauses all agents together.
+  Outages and timeouts are retried with growing, randomised waits. One request may take at most five minutes.
+- A daily limit is recognised from Groq's message or headers, never from the length of the wait. It stops the run at once
+  and blocks new ones until it resets.
+- The extraction answer repeats the contract, so batches are sized from `GROQ_MAX_COMPLETION_TOKENS`.
 - Error text from Groq can repeat contract wording, so it is never logged or shown.
 
 **Tracing.** With Langfuse keys set, each review is one trace: workflow, stage, agent, then model call or tool call, with
@@ -216,28 +228,29 @@ trace ID is stored in the audit log.
 ## 10. Running locally
 
 `start.bat` opens the backend on port 8000 and the frontend on port 5173. `backend/.env` holds the Groq key, which only
-the backend reads. `GET /api/health` reports whether a key is set. There is no login, so do not expose the ports.
+the backend reads. `GET /api/health` reports whether a key is set.
 
 ## 11. Folder structure
 
 ```
 ContractIQ/
-|-- start.bat, render.yaml, .env.example
-|-- docs/                      this file, DEPLOYMENT, DEMO, PRESENTATION, BUILD_LOG
+|-- start.bat, render.yaml
+|-- docs/                      this file, SECURITY, TESTING, DEPLOYMENT, DEMO, PRESENTATION, BUILD_LOG
 |-- reference_docs/, samples/  supplied material, local only
-|-- backend/
+|-- backend/                   .env.example lists every setting
 |   |-- app/
-|   |   |-- api/               routes
+|   |   |-- api/               routes, sign-in, request limits
+|   |   |-- auth/              passwords, sessions, rate limits
 |   |   |-- core/              settings, tracing
 |   |   |-- domain/            stored records, model-output schemas, enums
-|   |   |-- store/             in-memory state and its integrity checks
+|   |   |-- store/             records, SQLite file, ownership, deletion and integrity checks
 |   |   |-- ingestion/         parsing and clause splitting
-|   |   |-- playbook/          loader, lookup tool, data/playbook_v1.json
+|   |   |-- playbook/          loader, data/playbook_v1.json
 |   |   |-- llm/               provider interface and Groq adapter
 |   |   |-- agents/            five agent roles; prompts/
-|   |   |-- pipeline/          LangGraph workflow, compliance logic, disposition policy, runner
+|   |   |-- pipeline/          LangGraph workflow, batching, compliance logic, disposition policy, runner
 |   |   |-- validation/        quote and number checks
-|   |   |-- review/            human decisions and the risk report
+|   |   |-- review/            human decisions, the risk report and its Word export
 |   |   `-- samples/           synthetic Meridian contract
 |   `-- tests/                 unit, integration, e2e (browser), evals (live model)
 `-- frontend/src/              features/, components/, api.ts, types.ts
@@ -249,19 +262,28 @@ ContractIQ/
 |---|---|---|
 | Seven rules, liability ambiguity, unmapped text | Pytest, scripted model | Verified |
 | Failed, cut-off, refused and malformed model answers | Pytest, real Groq SDK against a local server | Verified |
+| PDF reading: order, page breaks, scans, passwords, damage | Pytest, and PDFs printed by Chrome | Verified; no OCR |
+| 2,000 to 120,000 characters with nothing left out | Pytest, scripted model | Verified; not run on real Groq |
 | Groq endpoint reached, invalid key reported clearly | `live_check --quick` with a bad key | Verified |
 | Blind validator and unsupported drafts | Pytest; tests confirmed to fail when a check is removed | Verified |
 | Upload to human decision | Pytest and Chrome | Verified |
+| Accounts, ownership on every route, deletion, retention | Pytest and Chrome | Verified |
+| Restart, crash, full disk, second process | Pytest on a real file | Verified |
+| Exported PDF and Word hold every finding | Chrome, text read back | Verified |
 | Langfuse trace structure and export | Pytest, and a local receiver | Verified; hosted Langfuse not tested |
-| **Quality of real Groq answers** | `tests/evals/live_check.py` | **Not run: needs an API key** |
+| Real Groq answers, one small request per agent | `live_check --quick` | Passed on `openai/gpt-oss-20b` |
+| **Quality of a full real review with batching** | `live_check` | **Not run yet** |
 
 ## 13. Known limits
 
 - Numbers are read only in digits or simple English words, in days or months.
-- Clause splitting relies on top-level numbering; otherwise each paragraph is a clause.
-- Reviewer names are self-declared; there is no login.
-- Restarting the backend erases every review.
+- Clause splitting relies on top-level numbering; otherwise each paragraph is a clause. Word's automatic numbers are not text,
+  so such documents are split by paragraph.
+- Scanned PDFs are refused. Columns and tables are read in the order the PDF stores them, which the preview lets a user check.
+- A contract beyond roughly 40,000 characters can need more than one day of Groq's base token limit. See `TESTING.md`.
+- The reviewer name on a decision can be edited; the signed-in email is stored with it.
+- No password reset, roles or sharing. See `SECURITY.md`.
 - One server process, one review at a time.
 
-**Deferred by decision:** second AI provider, Word export with tracked changes, PDF input, audit screen, usage and cost
-display, playbook editing, multiple playbooks, user accounts, portfolio analytics.
+**Deferred by decision:** second AI provider, tracked changes in Word, OCR for scanned PDFs, audit screen, usage and cost
+display, playbook editing, multiple playbooks, password reset, team sharing, portfolio analytics.

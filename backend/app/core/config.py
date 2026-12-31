@@ -22,6 +22,10 @@ class Settings:
     max_completion_tokens: int = 4096
     llm_concurrency: int = 2
     max_runs_per_day: int = 30
+    review_minutes: int = 60  # a review that takes longer stops and keeps its progress
+    database: Path | None = None  # None keeps everything in memory
+    retention_days: int = 30  # contracts and their reviews are deleted after this; 0 keeps them
+    signup_code: str = field(default="", repr=False)  # empty lets anyone create an account
     allowed_origins: tuple[str, ...] = ()  # deployed frontends, besides the local one
     langfuse_public_key: str = ""
     langfuse_secret_key: str = field(default="", repr=False)
@@ -32,7 +36,11 @@ class Settings:
     def from_env(cls) -> "Settings":
         # Values already set in the environment win over the file.
         load_dotenv(PROJECT_ROOT / "backend" / ".env")
+        database = _env("CONTRACTIQ_DATABASE", str(PROJECT_ROOT / "backend/data/contractiq.db"))
         return cls(
+            database=None if database == ":memory:" else Path(database),
+            retention_days=int(_env("CONTRACTIQ_RETENTION_DAYS", str(cls.retention_days))),
+            signup_code=_env("CONTRACTIQ_SIGNUP_CODE"),
             groq_api_key=_env("GROQ_API_KEY"),
             groq_base_url=_env("GROQ_BASE_URL", cls.groq_base_url),
             model=_env("GROQ_MODEL", cls.model),
@@ -43,6 +51,9 @@ class Settings:
             ),
             llm_concurrency=int(_env("CONTRACTIQ_LLM_CONCURRENCY", str(cls.llm_concurrency))),
             max_runs_per_day=int(_env("CONTRACTIQ_MAX_RUNS_PER_DAY", str(cls.max_runs_per_day))),
+            review_minutes=int(
+                _env("CONTRACTIQ_REVIEW_TIMEOUT_MINUTES", str(cls.review_minutes))
+            ),
             allowed_origins=tuple(
                 origin.strip().rstrip("/")
                 for origin in _env("CONTRACTIQ_ALLOWED_ORIGINS").split(",")

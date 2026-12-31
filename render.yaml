@@ -6,7 +6,7 @@ services:
     plan: free
     rootDir: backend
     buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app.main:create_app --factory --host 0.0.0.0 --port $PORT
+    startCommand: uvicorn app.main:create_app --factory --host 0.0.0.0 --port $PORT --workers 1
     healthCheckPath: /api/health
     envVars:
       - key: PYTHON_VERSION
@@ -21,3 +21,12 @@ services:
         value: "2"
       - key: CONTRACTIQ_ALLOWED_ORIGINS
         sync: false
+      # An invitation code. Without it anyone can create an account.
+      - key: CONTRACTIQ_SIGNUP_CODE
+        sync: false
+    # The free plan loses accounts and reviews at every restart and sleep. To keep them, choose a paid
+    # plan, then remove the "#" here and add CONTRACTIQ_DATABASE=/var/data/contractiq.db above.
+    # disk:
+    #   name: contractiq-data
+    #   mountPath: /var/data
+    #   sizeGB: 1

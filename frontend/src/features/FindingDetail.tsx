@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Button, Notice, SeverityLabel, VerdictBadge } from "../components/ui";
-import { ACTION, CHECK, formatDate, REASON } from "../labels";
+import { ACTION, CHECK, formatDate, REASON, UNCERTAIN } from "../labels";
 import type { Check, Clause, Decision, FindingView, Rule } from "../types";
 import { DecisionForm } from "./DecisionForm";
 
@@ -8,6 +8,7 @@ export function FindingDetail({
   view,
   title,
   clause,
+  page,
   rule,
   reviewer,
   locked,
@@ -17,6 +18,7 @@ export function FindingDetail({
   view: FindingView;
   title: string;
   clause: Clause | null;
+  page: number | null;
   rule: Rule | null;
   reviewer: string;
   locked: boolean;
@@ -25,6 +27,8 @@ export function FindingDetail({
 }) {
   const { finding, checks } = view.bundle;
   const latest = view.decisions.at(-1);
+  const doubts = finding.escalation_reasons.filter((r) => UNCERTAIN.has(r));
+  const confirmed = checks.some((c) => c.check === "BLIND_VERDICT" && c.passed);
   return (
     <div className="space-y-6 px-6 py-6 text-sm">
       <header>
@@ -68,6 +72,18 @@ export function FindingDetail({
 
       <Section title="Assessment">
         <p>{finding.explanation.summary}</p>
+        {doubts.length > 0 ? (
+          <p className="mt-2 border-l-2 border-amber-500 pl-3">
+            <span className="font-medium">Uncertain result. </span>
+            {doubts.map((r) => REASON[r]).join(". ")}.
+          </p>
+        ) : (
+          confirmed && (
+            <p className="mt-2 text-muted">
+              Two agents reached this result independently. They can still both be wrong.
+            </p>
+          )
+        )}
         {finding.explanation.severity_basis && (
           <p className="mt-2 text-muted">{finding.explanation.severity_basis}</p>
         )}
@@ -75,7 +91,13 @@ export function FindingDetail({
 
       {view.provision && (
         <Section
-          title={clause?.number ? `Contract wording, clause ${clause.number}` : "Contract wording"}
+          title={[
+            "Contract wording",
+            clause?.number && `clause ${clause.number}`,
+            page && `page ${page}`,
+          ]
+            .filter(Boolean)
+            .join(", ")}
         >
           <blockquote className="border-l-2 border-line pl-3 font-contract leading-6">
             {view.provision.evidence.text}

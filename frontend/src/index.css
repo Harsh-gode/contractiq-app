@@ -19,7 +19,19 @@ body {
   outline-offset: 2px;
 }
 
+@page {
+  margin: 16mm;
+}
+
 @media print {
+  /* A heading or rule must not be left behind at the bottom of a page. */
+  h1,
+  h2,
+  h3,
+  .keep-next {
+    break-after: avoid;
+    break-inside: avoid;
+  }
   body {
     background: white;
   }

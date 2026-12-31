@@ -7,6 +7,8 @@ docs/SOURCE_ANALYSIS.md
 # Secrets
 .env
 .env.*
+*.env
+.envrc
 .vercel/
 !.env.example
 *.pem
@@ -21,3 +23,8 @@ dist/
 *.py[cod]
 .pytest_cache/
 *.py[cod]
+
+# Accounts, contracts and reviews
+backend/data/
+*.db
+*.db-journal

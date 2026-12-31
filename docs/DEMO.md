@@ -1,23 +1,23 @@
 # Demo walkthrough
 
-About 8 minutes, plus the review itself, which can take ten minutes or more on Groq's base limits. Rehearse it with the real model first: exact AI wording varies between runs.
+About 8 minutes, plus the review itself, which can take several minutes on Groq's base limits. Rehearse it with the real model first: exact AI wording varies between runs.
 
 **Before:** run `start.bat`, then complete one review before you present, so you can show it instead of
-waiting. Do not restart the backend afterwards: that erases it. The base limits allow about
-two reviews a day.
+waiting. Sign in with the account you will present with.
 
 | Step | Do | Say |
 |---|---|---|
-| 1 | Choose **Use the sample contract** | "This is a synthetic cloud contract with good and bad terms." |
+| 1 | Choose **Use the sample contract**. An uploaded file shows its extracted text first | "This is a synthetic cloud contract with good and bad terms." |
 | 2 | Watch the progress page | "Agents extract, assess, draft and validate. Code checks each hand-over." |
 | 3 | Open **Termination notice** | "14 days against a 30-day minimum. The quote is cut from the contract itself. This passed every check, but it still needs my approval." |
 | 4 | Open its **Validation** panel | "A second agent judged this without seeing the first verdict." |
-| 5 | Enter your name and accept the draft | "Only a named person can make wording final." |
+| | Point at the note under **Assessment** | "It says when a result is uncertain, and it says that two agents can still both be wrong." |
+| 5 | Check the reviewer name and accept the draft | "Only a named person can make wording final." |
 | 6 | Open **Liability cap** | "The playbook says the cap must not exceed 12 months. The assignment's notes treat a low cap as the problem. The system explains the contradiction, shows both readings and asks." |
 | 7 | Choose each reading in turn | "At most 12: compliant. At least 12: a breach, with a draft." |
 | 8 | Open **Governing law** | "The playbook names no approved jurisdiction, so the draft leaves a blank instead of guessing." |
 | 9 | Edit **Payment terms** or another term to 20 days | "People can overrule policy, but the warning is recorded." |
-| 10 | Open **Risk report** | "All seven rules, unmapped terms, reasons and decisions." |
+| 10 | Open **Risk report** | "All seven rules, unmapped terms, reasons, decisions and limitations. It prints to PDF or downloads for Word." |
 
 For step 9, use a rule with a day limit that is still open, or change your termination decision.
 

@@ -64,7 +64,7 @@ def _extract(payload: dict) -> dict:
     provisions: list[dict] = []
     for clause in payload["clauses"]:
         text = clause["text"]
-        if clause["heading"]:
+        if clause["heading"] and clause["heading"] in text:  # a later part of a long clause has none
             text = text[text.index(clause["heading"]) + len(clause["heading"]) + 1 :].strip()
         for sentence in re.split(r"(?<=\.)\s+(?=[A-Z])", text):
             topic, last = _topic(sentence), provisions[-1] if provisions else None
@@ -143,8 +143,24 @@ ANSWERS = dict(
 )
 
 
-def respond(agent: str, payload: dict) -> dict:
-    return ANSWERS[agent](payload)
+def respond(agent: str, payload: dict, change=lambda item, answer: answer) -> dict:
+    """The whole answer. `change` sees each item as if it had been asked about alone.
+
+    An item for which `change` raises LLMOutputError is left out, as a model might do.
+    """
+    items = payload.get("provisions", payload.get("drafts"))
+    if agent == "extractor" or items is None:
+        return change(payload, ANSWERS[agent](payload))
+    clauses = {c["clause_id"]: c["text"] for c in payload["clauses"]}
+    answers = []
+    for item in items:
+        single = {**item, "clause": clauses[item["clause_id"]]}
+        single["contract_opening"] = payload["contract_opening"]
+        try:
+            answers.append({"ref": item["ref"], **change(single, ANSWERS[agent](single))})
+        except LLMOutputError:
+            pass
+    return {"items": answers}
 
 
 class ScriptedLLM:
@@ -154,13 +170,17 @@ class ScriptedLLM:
 
     def __init__(self, **overrides: Callable[[dict, dict], dict]) -> None:
         self.overrides = overrides
-        self.calls: list[tuple[str, dict]] = []
+        self.calls: list[tuple[str, dict]] = []  # one entry per item
+        self.requests: list[tuple[str, dict]] = []
 
     def run(self, *, agent, system, payload, schema, tools=()):
-        self.calls.append((agent, payload))
-        answer = respond(agent, payload)
-        if agent in self.overrides:
-            answer = self.overrides[agent](payload, answer)
+        self.requests.append((agent, payload))
+
+        def change(item, answer):
+            self.calls.append((agent, item))
+            return self.overrides[agent](item, answer) if agent in self.overrides else answer
+
+        answer = respond(agent, payload, change)
         tool_calls = []
         for tool in tools:
             args = {"topic": payload["topic"]}

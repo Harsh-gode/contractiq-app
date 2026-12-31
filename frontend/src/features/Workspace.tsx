@@ -3,12 +3,10 @@ import { Link } from "react-router-dom";
 import { api } from "../api";
 import { Button, buttonClass, Loading, Notice, SeverityLabel, VerdictBadge } from "../components/ui";
 import { useLoad } from "../components/useLoad";
-import { ACTION, STATUS, topicLabel } from "../labels";
+import { ACTION, pageAt, STATUS, topicLabel } from "../labels";
 import type { FindingView, Playbook, Run } from "../types";
 import { ContractText } from "./ContractText";
 import { FindingDetail } from "./FindingDetail";
-
-const REVIEWER_KEY = "contractiq.reviewer";
 
 const needsDecision = (v: FindingView) =>
   v.bundle.finding.disposition !== "NO_ACTION" && v.decisions.length === 0;
@@ -30,10 +28,12 @@ const topicOf = (view: FindingView, playbook: Playbook) =>
 export function Workspace({
   run,
   playbook,
+  defaultReviewer,
   onRunChange,
 }: {
   run: Run;
   playbook: Playbook;
+  defaultReviewer: string;
   onRunChange: () => void;
 }) {
   const { data, error, reload } = useLoad(
@@ -44,7 +44,7 @@ export function Workspace({
   );
   const [selected, setSelected] = useState<string | null>(null);
   const detail = useRef<HTMLElement>(null);
-  const [reviewer, setReviewer] = useState(localStorage.getItem(REVIEWER_KEY) ?? "");
+  const [reviewer, setReviewer] = useState(defaultReviewer);
   const [closing, setClosing] = useState(false);
   const [closeError, setCloseError] = useState<string | null>(null);
 
@@ -72,11 +72,6 @@ export function Workspace({
     if (!window.matchMedia("(min-width: 64rem)").matches) {
       requestAnimationFrame(() => detail.current?.scrollIntoView());
     }
-  };
-
-  const changeReviewer = (name: string) => {
-    setReviewer(name);
-    localStorage.setItem(REVIEWER_KEY, name);
   };
 
   const complete = async () => {
@@ -116,7 +111,7 @@ export function Workspace({
               <span className="text-muted">Reviewer</span>
               <input
                 value={reviewer}
-                onChange={(e) => changeReviewer(e.target.value)}
+                onChange={(e) => setReviewer(e.target.value)}
                 placeholder="Your name"
                 className="w-40 rounded-md border border-line px-3 py-1.5"
               />
@@ -207,6 +202,9 @@ export function Workspace({
               title={topicOf(current, playbook)}
               clause={
                 contract.clauses.find((c) => c.id === current.provision?.evidence.clause_id) ?? null
+              }
+              page={
+                current.provision && pageAt(contract, current.provision.evidence.start)
               }
               rule={playbook.rules.find((r) => r.id === current.bundle.finding.rule_id) ?? null}
               reviewer={reviewer}

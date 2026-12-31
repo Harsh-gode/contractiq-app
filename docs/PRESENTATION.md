@@ -30,7 +30,7 @@ test model and says so. Retake them after a live run.
 
 6. **Product decisions and next steps**
    - High severity always goes to a person. Terms with no rule are never called compliant. Jurisdictions are never guessed.
-   - Left out on purpose: PDF, tracked changes, multiple playbooks, user accounts.
+   - Left out on purpose: OCR for scans, tracked changes, multiple playbooks, team sharing.
    - Next: a ruling on the liability rule, and a larger test set of real contracts.
 
 Use your own words for slide 4, and add any problem you hit in the live run: it may be a better story.

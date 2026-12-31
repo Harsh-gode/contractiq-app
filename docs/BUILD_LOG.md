@@ -45,3 +45,20 @@ Real problems found while building, for the "one thing that broke" slide.
   guarantees the database gave (write-once records, all-or-nothing changes) are now provided by the in-memory store.
 - **Tests:** three tests about restarts, the database file and the access code were replaced with tests of the new
   behaviour. The rest only changed how they set up storage.
+
+## Fewer Groq requests
+
+- **Problem:** the sample needed 50 requests, half of a day's base limit. Each term cost two assessor requests and one validator
+  request.
+- **Fix:** the playbook is part of the request, so the lookup is gone, and several terms share a request. The sample needs 7.
+- **Risk handled:** in a shared answer an item can be missing, repeated or invented. Code checks every answer against what was asked.
+  Tests cover each case, and high-severity terms are validated in small groups.
+- **Found by measuring:** a clause whose quote failed was sent up to three times in one request and passed Groq's limit for a
+  minute. It is now sent once.
+
+## Accounts and stored reviews
+
+- **Change:** each user signs in and sees only their own contracts. Records are written through to SQLite again, because accounts
+  have no value if a restart erases them.
+- **Found by tests:** the framework's default error for bad input repeated the rejected password. The API now leaves input out.
+- **Found in Chrome:** after signing out on a review, the next user landed on it and got an error. Signing out now goes home.

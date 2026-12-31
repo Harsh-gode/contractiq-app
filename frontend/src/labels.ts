@@ -1,4 +1,4 @@
-import type { ReviewAction, RunStatus, Verdict } from "./types";
+import type { Contract, ReviewAction, RunStatus, Verdict } from "./types";
 
 export const VERDICT: Record<Verdict, { label: string; badge: string; mark: string }> = {
   NON_COMPLIANT: {
@@ -42,6 +42,15 @@ export const REASON: Record<string, string> = {
   RULE_MANDATES_ESCALATION: "The playbook requires escalation for this rule",
   HIGH_SEVERITY: "High-severity rules always go to a person",
 };
+
+/** Reasons that put the result itself in doubt, as in backend/app/review/report.py. */
+export const UNCERTAIN = new Set([
+  "QUOTE_NOT_GROUNDED",
+  "RULE_AMBIGUOUS",
+  "PROVISION_AMBIGUOUS",
+  "ASSESSMENT_INCOMPLETE",
+  "VALIDATOR_DISAGREES",
+]);
 
 export const CHECK: Record<string, string> = {
   QUOTE_GROUNDED: "Evidence matches the contract",
@@ -92,3 +101,7 @@ export const isRunning = (status: RunStatus) =>
 
 export const formatDate = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+/** The page a position falls on, or null for files without pages. */
+export const pageAt = (contract: Contract, offset: number): number | null =>
+  contract.pages.findLast((p) => p.start <= offset)?.page ?? null;

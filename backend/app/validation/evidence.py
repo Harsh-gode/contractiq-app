@@ -53,7 +53,8 @@ def sentences(contract: ContractDocument, clause: Clause) -> list[SourceSpan]:
     body = contract.canonical_text[clause.start : clause.end]
     start = 0
     if clause.number:
-        start = body.index(clause.number) + len(clause.number)
+        # As a whole word: the "I" of "ARTICLE I" also occurs inside "ARTICLE".
+        start = re.search(rf"\b{re.escape(clause.number)}\b", body).end()
     if clause.heading:
         start = body.index(clause.heading, start) + len(clause.heading)
     result = []

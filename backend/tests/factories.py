@@ -86,6 +86,7 @@ def make_contract() -> ContractDocument:
         clauses.append(Clause(id=name, start=len(text), end=len(text) + len(case.text)))
         text += case.text + "\n"
     return ContractDocument(
+        owner_id="tester",
         filename="synthetic.txt",
         sha256=hashlib.sha256(text.encode()).hexdigest(),
         canonical_text=text,
