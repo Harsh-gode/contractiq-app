@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { api } from "../api";
+import { api, UNAVAILABLE } from "../api";
 import { Button, buttonClass, Loading, Notice, Spinner } from "../components/ui";
 import { useLoad } from "../components/useLoad";
-import { formatDate, isRunning } from "../labels";
+import { isRunning } from "../labels";
 import type { Playbook, RunView, Stage } from "../types";
 import { Workspace } from "./Workspace";
 
@@ -109,9 +109,8 @@ const STEPS: { stage: Stage; title: string; agent: string; detail: string }[] = 
 ];
 
 /** What is happening, from the server's own account of it. */
-function describe(run: RunView, wait: number): { title: string; text: string; paused: boolean } {
+function describe(run: RunView): { title: string; text: string; paused: boolean } {
   const agent = STEPS.find((s) => s.stage === run.stage)?.agent ?? "The review";
-  const when = wait > 0 ? `in about ${duration(wait)}` : "any moment now";
   switch (run.activity) {
     case "queued":
       return {
@@ -122,26 +121,14 @@ function describe(run: RunView, wait: number): { title: string; text: string; pa
             : "The review is about to begin.",
         paused: run.queue_ahead > 0,
       };
+    // Limits and repeated requests are the server's business. It carries on by itself.
     case "waiting":
-      return {
-        title: "Waiting for AI capacity",
-        text:
-          "Your contract is safe. We're waiting for AI processing capacity and will resume " +
-          `automatically ${when}.`,
-        paused: true,
-      };
     case "retrying":
-      return wait > 0
-        ? {
-            title: "Trying again shortly",
-            text: `The AI service had a problem. ${agent}'s request is sent again ${when}.`,
-            paused: true,
-          }
-        : {
-            title: "Trying again",
-            text: `${agent}'s request was sent again. Waiting for the answer.`,
-            paused: false,
-          };
+      return {
+        title: "Review in progress",
+        text: "Your results will appear here when the review is complete.",
+        paused: false,
+      };
     case "checking":
       return { title: "Validating evidence", text: "Comparing every quote with the contract.", paused: false };
     case "saving":
@@ -181,8 +168,7 @@ function useSecondsSince(mark: unknown): number {
 function Progress({ run, lost }: { run: RunView; lost: boolean }) {
   const active = STEPS.findIndex((s) => s.stage === run.stage);
   const age = useSecondsSince(run);
-  const wait = Math.max(0, run.waiting_seconds - age);
-  const { title, text, paused } = describe(run, wait);
+  const { title, text, paused } = describe(run);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -200,8 +186,8 @@ function Progress({ run, lost }: { run: RunView; lost: boolean }) {
     <div className="mx-auto w-full max-w-xl px-6 py-12">
       <h1 className="text-xl font-semibold">Reviewing the contract</h1>
       <p className="mt-1 text-muted">
-        The time depends on the contract's length and the AI service's rate limits. Keep this page
-        open: the server can go to sleep when nobody is connected, and that interrupts the review.
+        Contract extraction and review typically take about 3 minutes. Please keep this page open while
+        the process completes.
       </p>
 
       <section
@@ -212,7 +198,7 @@ function Progress({ run, lost }: { run: RunView; lost: boolean }) {
       >
         <div className="px-4 py-3">
           <div className="flex items-baseline justify-between gap-4">
-            {/* Only the title is announced. A countdown would interrupt a screen reader. */}
+            {/* Only the title is announced. The running time would interrupt a screen reader. */}
             <p role="status" className="font-medium">
               {lost ? "Connection lost. Trying again." : title}
             </p>
@@ -286,7 +272,11 @@ function Progress({ run, lost }: { run: RunView; lost: boolean }) {
   );
 }
 
-/** Offers another attempt only when one can work, and says when. */
+// Reasons that are not about the AI service, so the server's own words are shown. Any other reason,
+// also one that is added later, gets a neutral message. The server's log has the details.
+const EXPLAINED = ["cancelled", "interrupted", "stopped", "deadline"];
+
+/** Offers another attempt only when one can work. */
 function FailedRun({ run }: { run: RunView }) {
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
@@ -318,22 +308,28 @@ function FailedRun({ run }: { run: RunView }) {
     <div className="mx-auto w-full max-w-xl space-y-4 px-6 py-24">
       <h1 className="text-xl font-semibold">{stopped ? "Review stopped" : "This review did not finish"}</h1>
       <Notice
-        tone={stopped ? "warning" : "error"}
+        tone={stopped ? "warning" : "neutral"}
         action={
-          !setup && (
-            <Button busy={busy} disabled={early} onClick={retry}>
-              {run.retryable ? "Resume review" : "Review again"}
-            </Button>
+          setup ? (
+            <Link to={`/contracts/${run.contract_id}`} className={buttonClass()}>
+              Back to the contract
+            </Link>
+          ) : (
+            !early && (
+              <Button busy={busy} onClick={retry}>
+                {run.retryable ? "Resume review" : "Review again"}
+              </Button>
+            )
           )
         }
       >
-        {run.error}
+        {EXPLAINED.includes(run.error_code ?? "") ? run.error : UNAVAILABLE}
       </Notice>
       <p className="text-sm text-muted">
         {setup
-          ? "Trying again will not help until the server's setup is corrected."
+          ? "Your contract is kept, so you can start the review again from there."
           : run.retryable
-            ? `${early ? `You can resume after ${formatDate(run.retry_at!)}. ` : ""}Finished steps are kept, and resuming does not count as a new review.`
+            ? "Finished steps are kept, and resuming does not count as a new review."
             : "Another attempt counts towards the daily review limit."}
       </p>
       {error && <Notice tone="error">{error}</Notice>}

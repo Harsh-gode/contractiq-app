@@ -34,6 +34,9 @@ const UNREACHABLE =
   "The server can't be reached. It may be starting up, so try again in a minute.";
 const TOO_SLOW = "The server took too long to answer. Try again.";
 
+/** Shown instead of the server's reason when that is about the AI service behind it. */
+export const UNAVAILABLE = "The review could not be completed at this time. Please try again later.";
+
 const authorization = (): Record<string, string> => {
   const session = getSession();
   return session ? { Authorization: `Bearer ${session.token}` } : {};
@@ -174,7 +177,12 @@ export const api = {
     return inSession(() => upload(file, onProgress));
   },
   useSample: () => inSession(() => post<Contract>("/contracts/sample")),
-  startRun: (contractId: string) => post<Run>(`/contracts/${contractId}/runs`),
+  startRun: (contractId: string) =>
+    post<Run>(`/contracts/${contractId}/runs`).catch((reason: Error) => {
+      // ContractIQ's own limits are explained. Those of the AI service are not the user's concern.
+      const internal = reason instanceof ApiError && /groq|api key/i.test(reason.message);
+      throw internal ? new ApiError(UNAVAILABLE, reason.status) : reason;
+    }),
   decide: (findingId: string, body: DecisionRequest) =>
     post<Decision>(`/findings/${findingId}/decisions`, body),
   complete: (runId: string, reviewer: string) =>

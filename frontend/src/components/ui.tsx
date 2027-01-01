@@ -52,6 +52,7 @@ export function Loading({ label }: { label: string }) {
 }
 
 const TONES = {
+  neutral: "border-line bg-white text-ink",
   error: "border-red-300 bg-red-50 text-red-900",
   warning: "border-amber-300 bg-amber-50 text-amber-950",
   success: "border-emerald-300 bg-emerald-50 text-emerald-950",

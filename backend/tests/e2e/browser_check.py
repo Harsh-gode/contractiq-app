@@ -205,13 +205,20 @@ def main(shots: Path) -> None:
         expect(page.get_by_text("New reviews are switched off")).to_be_visible()
         expect(page.get_by_role("button", name="Upload Your Contract")).to_be_disabled()
 
-        # When the daily quota is gone, no retry is offered until it can work
+        # When the AI service's daily quota is gone, no retry is offered until it can work, and the
+        # reason stays internal, also when another review is started
         page.goto("http://127.0.0.1:8793/")
         page.get_by_role("button", name="Use the sample contract").click()
-        expect(page.get_by_text("daily limit for this account has been used up")).to_be_visible(timeout=15_000)
-        expect(page.get_by_role("button", name="Resume review")).to_be_disabled()
-        expect(page.get_by_text("You can resume after")).to_be_visible()
+        neutral = page.get_by_text("The review could not be completed at this time. Please try again later.")
+        expect(neutral).to_be_visible(timeout=15_000)
+        expect(page.get_by_role("button", name="Resume review")).to_have_count(0)
+        technical = re.compile(r"groq|rate|limit|quota|token|\bAPI\b|resume after", re.I)
+        assert not technical.search(page.locator("main").inner_text())
         shot("7-quota")
+        page.get_by_role("link", name="All reviews").click()
+        page.get_by_role("button", name="Use the sample contract").click()
+        expect(neutral).to_be_visible(timeout=15_000)
+        expect(page.get_by_text(re.compile("daily limit"))).to_have_count(0)
 
         assert not problems, problems
         browser.close()
