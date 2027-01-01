@@ -1,10 +1,10 @@
 import { useCallback, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { DeleteContract } from "../components/DeleteContract";
 import { Button, buttonClass, Loading, Notice } from "../components/ui";
 import { useLoad } from "../components/useLoad";
-import { pageAt } from "../labels";
+import { isRunning, pageAt } from "../labels";
 
 /** Shows what was read from the file, so problems are seen before a review uses up quota. */
 export function PreviewPage({ aiConfigured }: { aiConfigured: boolean }) {
@@ -35,6 +35,12 @@ export function PreviewPage({ aiConfigured }: { aiConfigured: boolean }) {
     try {
       navigate(`/runs/${(await api.startRun(contract.id)).id}`);
     } catch (reason) {
+      // Already running, for example after a double click or in another tab: show that review.
+      if (reason instanceof ApiError && reason.status === 409) {
+        const runs = await api.runs().catch(() => []);
+        const active = runs.find((r) => r.run.contract_id === contract.id && isRunning(r.run.status));
+        if (active) return navigate(`/runs/${active.run.id}`);
+      }
       setStartError((reason as Error).message);
       setBusy(false);
     }

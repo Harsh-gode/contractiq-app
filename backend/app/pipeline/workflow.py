@@ -11,8 +11,9 @@ Models read and draft. Quotes, numbers, rule references and routing are decided 
 import contextvars
 import logging
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, TypedDict
 
@@ -53,6 +54,7 @@ from app.domain.models import (
 from app.pipeline.batching import Batch, halve, make_batches, make_groups
 from app.pipeline.compliance import choose_rule, explain, resolve_verdict, tidy
 from app.pipeline.disposition import decide
+from app.pipeline.topics import possible_rules
 from app.validation.evidence import locate_quote, make_span, uncovered_sentences
 from app.validation.numeric import compare, numbers_in, supported_facts
 
@@ -64,6 +66,15 @@ MAX_SPLITS = 2  # how often a batch that fails is divided before giving up
 GROUP_CHARS = 6_500
 GROUP = 10
 HIGH_GROUP = 3
+
+
+STAGE_NAMES = {
+    "extract": "extraction",
+    "verify_evidence": "evidence_check",
+    "assess": "assessment",
+    "redline": "redline",
+    "finalize": "finalisation",
+}
 
 
 class WorkflowError(RuntimeError):
@@ -135,6 +146,9 @@ class ReviewWorkflow:
         self._concurrency = concurrency
         self._batch_chars = batch_chars
         self._progress = progress
+        self.seconds: dict[str, float] = {}  # time spent in each finished stage so far
+        self.stage = ""  # the one running now
+        self.rounds: dict[str, int] = {}  # how often each stage was started
         self._graph = self._build()
 
     def run(self, run_id: str, contract: ContractDocument) -> None:
@@ -186,9 +200,24 @@ class ReviewWorkflow:
     def _traced(self, name: str, node: Callable[[ReviewState], dict]):
         def wrapped(state: ReviewState) -> dict:
             with self._tracer.observe(f"stage.{name}", "chain"):
-                return node(state)
+                if name == "validate":  # times its two parts itself
+                    return node(state)
+                with self._timed(STAGE_NAMES[name]):
+                    return node(state)
 
         return wrapped
+
+    @contextmanager
+    def _timed(self, stage: str) -> Iterator[None]:
+        """Add up the time of a stage, over every round. A stage that fails counts as well."""
+        started = time.perf_counter()
+        self.rounds[stage] = self.rounds.get(stage, 0) + 1
+        self.stage = stage
+        try:
+            yield
+        finally:
+            spent = time.perf_counter() - started
+            self.seconds[stage] = self.seconds.get(stage, 0.0) + spent
 
     # --- Nodes ------------------------------------------------------------
 
@@ -363,6 +392,14 @@ class ReviewWorkflow:
             summary = " ".join([*resolution.notes, why])
         else:
             summary = explain(rule, judged, resolution, answer.rationale)
+        if rule is None and (near := possible_rules(self._playbook, provision.evidence.text)):
+            names = " and ".join(r.id for r in near)
+            why = (
+                f"No rule was applied, but this text uses wording that {names} is about. "
+                "A person must compare them."
+            )
+            checks.append(_check(finding_id, CheckName.TOPIC_MATCH, "CODE", False, why))
+            summary = f"{why} {summary}"
 
         readings = [r.reading_id for r in resolution.readings if r.verdict == Verdict.NON_COMPLIANT]
         slots = [DraftSlot(reading_id=r) for r in readings]
@@ -438,9 +475,10 @@ class ReviewWorkflow:
         provisions = [i.provision for i in unjudged]
         groups = self._groups(contract, provisions, lambda p: p, high, HIGH_GROUP)
         groups += self._groups(contract, provisions, lambda p: p, rest)
-        verdicts = self._ask_each(
-            provisions, lambda group: self._agents.validate(run_id, contract, group), groups
-        )
+        with self._timed("second_check"):
+            verdicts = self._ask_each(
+                provisions, lambda group: self._agents.validate(run_id, contract, group), groups
+            )
         for item, answer in zip(unjudged, verdicts, strict=True):
             item.checks.append(self._blind_check(item, answer))
 
@@ -448,11 +486,12 @@ class ReviewWorkflow:
             Draft(i.provision, self._requirement(i, s), replacement=s.redline.replacement_text)
             for i, s in drafts
         ]
-        reviews = self._ask_each(
-            proposed,
-            lambda group: self._agents.validate_redline(run_id, contract, group),
-            self._groups(contract, proposed, lambda d: d.provision),
-        )
+        with self._timed("redline_check"):
+            reviews = self._ask_each(
+                proposed,
+                lambda group: self._agents.validate_redline(run_id, contract, group),
+                self._groups(contract, proposed, lambda d: d.provision),
+            )
         for (item, slot), answer in zip(drafts, reviews, strict=True):
             slot.checks = self._redline_checks(contract, item, slot, answer)
             slot.problems = [c.detail for c in slot.checks if not c.passed]

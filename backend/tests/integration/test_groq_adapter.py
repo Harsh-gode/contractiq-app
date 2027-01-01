@@ -97,7 +97,7 @@ def test_tool_loop_and_structured_answer(ask):
     for request in requests:
         assert request["model"] == "openai/gpt-oss-120b"
         assert (request["reasoning_effort"], request["include_reasoning"]) == ("medium", False)
-        assert request["max_completion_tokens"] == 4096
+        assert request["max_completion_tokens"] == 2048
 
 
 def test_model_is_configurable(ask):
@@ -374,7 +374,7 @@ def test_settings_from_environment(monkeypatch):
     assert (settings.model, settings.effort) == ("openai/gpt-oss-20b", "")
 
 
-@pytest.mark.parametrize("script", ["evals/live_check.py", "e2e/browser_check.py"])
+@pytest.mark.parametrize("script", ["evals/live_check.py", "e2e/browser_check.py", "e2e/progress_check.py"])
 def test_scripts_that_pytest_does_not_run_still_compile(script):
     path = Path(__file__).parents[1] / script
     compile(path.read_text(encoding="utf-8"), str(path), "exec")

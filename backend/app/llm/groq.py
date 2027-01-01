@@ -2,7 +2,6 @@ import json
 import logging
 import random
 import re
-import threading
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -15,7 +14,17 @@ from pydantic import BaseModel, ValidationError
 
 from app.core.config import Settings
 from app.core.observability import Tracer
-from app.llm.base import LLMOutputError, LLMResult, LLMTooLarge, LLMUnavailable, Tool, ToolCall
+from app.llm.base import (
+    CallStats,
+    LLMOutputError,
+    LLMResult,
+    LLMTooLarge,
+    LLMUnavailable,
+    Tool,
+    ToolCall,
+)
+from app.llm.pacing import Pacer
+from app.pipeline.batching import CHARS_PER_COMPLETION_TOKEN
 
 log = logging.getLogger(__name__)
 
@@ -24,43 +33,16 @@ FAILURES = 4  # tries when Groq is down, unreachable or gives no waiting time
 REQUEST_BUDGET = 300  # seconds one request may take, including every wait and retry
 TIMEOUT = 60.0
 BACKOFF = 1.0  # seconds; doubles with each failure
+# Groq checks the prompt plus part of the longest possible answer against the limit. It does not say
+# which part. This share is from a refusal in a real review; later refusals correct it.
+ANSWER_SHARE = 0.72
+BASE_ANSWER, ITEM_ANSWER = 600, 150  # tokens for reasoning, and for each term judged
+CHARS_PER_TOKEN = 4.5  # for the first estimate; real counts replace it
 UNKNOWN_RESET = timedelta(minutes=15)  # when a daily limit comes without a time
 # Models on which Groq guarantees that output follows the schema. Others only try to.
 STRICT_MODELS = {"openai/gpt-oss-20b", "openai/gpt-oss-120b"}
 # Groq reports unusable model output as a 400 with one of these codes.
 OUTPUT_ERRORS = {"json_validate_failed", "tool_use_failed", "output_parse_failed"}
-
-
-class RateGate:
-    """Makes every thread wait together when Groq asks for a pause."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._resume_at = 0.0
-        self._closed = threading.Event()
-
-    def pause(self, seconds: float) -> None:
-        with self._lock:
-            self._resume_at = max(self._resume_at, time.monotonic() + seconds)
-
-    def remaining(self) -> float:
-        return max(self._resume_at - time.monotonic(), 0.0)
-
-    def wait(self, deadline: float) -> None:
-        """Return when requests may be sent. Raise if that is after the deadline."""
-        while (delay := self.remaining()) > 0:
-            if time.monotonic() + delay > deadline:
-                raise _rate_limited(delay)
-            self.sleep(delay)
-        self.sleep(0)
-
-    def sleep(self, seconds: float) -> None:
-        if self._closed.wait(seconds):
-            raise LLMUnavailable("The server is shutting down.", "stopped")
-
-    def close(self) -> None:
-        """Wake every waiting thread, so a shutdown is not held up."""
-        self._closed.set()
 
 
 class GroqLLM:
@@ -77,14 +59,26 @@ class GroqLLM:
         )
         self._model = settings.model
         self._effort = settings.effort
+        self._tier = settings.service_tier
         self._max_tokens = settings.max_completion_tokens
+        self._short_tokens = min(settings.short_completion_tokens, self._max_tokens)
         self._tracer = tracer
-        self._gate = RateGate()
+        self._pacer = Pacer()
+        self._answer_share = ANSWER_SHARE
+        self._chars_per_token = CHARS_PER_TOKEN
         self._quota: LLMUnavailable | None = None
 
-    def waiting_seconds(self) -> float:
-        """How long requests are being held back by a rate limit."""
-        return self._gate.remaining()
+    @property
+    def identity(self) -> str:
+        """Everything here that can change an answer, so that saved ones are not reused wrongly."""
+        return f"{self.provider}/{self._model}/{self._effort}"
+
+    def clock(self) -> dict[str, float]:
+        return self._pacer.clock()
+
+    def state(self) -> tuple[str, float]:
+        """"processing", "retrying" or "waiting" for capacity, and the seconds until it goes on."""
+        return self._pacer.state()
 
     def quota_block(self) -> LLMUnavailable | None:
         """The daily-limit error, for as long as Groq said it would last."""
@@ -93,21 +87,46 @@ class GroqLLM:
         return None
 
     def close(self) -> None:
-        self._gate.close()
+        self._pacer.close()
 
     def run[T: BaseModel](
         self, *, agent: str, system: str, payload: dict, schema: type[T], tools: Sequence[Tool] = ()
     ) -> LLMResult[T]:
+        started, stats = time.monotonic(), CallStats()
+        try:
+            return self._run(agent, system, payload, schema, tools, stats)
+        except LLMUnavailable as exc:
+            exc.stats = stats
+            raise
+        finally:
+            log.info(
+                "%s took %.1f s: %.1f waiting, %.1f answering; %d request(s), %d retries %s; "
+                "tokens: %d in (%d cached), %d out",
+                agent, time.monotonic() - started, stats.waiting, stats.answering,
+                stats.requests, stats.retries, stats.retry_reasons,
+                stats.input_tokens, stats.cached_tokens, stats.output_tokens,
+            )
+
+    def _run[T: BaseModel](
+        self, agent: str, system: str, payload: dict, schema: type[T], tools: Sequence[Tool],
+        stats: CallStats,
+    ) -> LLMResult[T]:
+        budget = self._budget(agent, payload)
         with self._tracer.observe(agent, "agent", content=payload) as span:
             for attempt in range(1, ATTEMPTS + 1):
                 try:
-                    result = self._attempt(agent, system, payload, schema, tools)
+                    result = self._attempt(agent, system, payload, schema, tools, budget, stats)
                 except LLMOutputError as exc:
+                    exc.stats = stats
                     log.warning("%s attempt %d gave unusable output: %s", agent, attempt, exc)
                     if attempt == ATTEMPTS or isinstance(exc, LLMTooLarge):
                         span.update(level="ERROR", status_message=str(exc))
                         raise
+                    # It may have been cut off, which Groq can also report as bad JSON.
+                    budget = self._max_tokens
+                    stats.retry(exc.reason)
                 else:
+                    result.stats = stats
                     span.update(
                         content=result.parsed.model_dump(mode="json"),
                         metadata={"attempts": attempt, "tool_calls": len(result.tool_calls)},
@@ -115,43 +134,66 @@ class GroqLLM:
                     return result
         raise AssertionError("unreachable")
 
+    def _budget(self, agent: str, payload: dict) -> int:
+        """The longest answer to allow. Answers that repeat the contract need the full amount."""
+        if agent == "extractor":
+            return self._max_tokens
+        copied = 0
+        if agent == "redliner":  # its answer repeats each passage, like the extractor's
+            copied = sum(len(draft["original"]) for draft in payload.get("drafts", []))
+            if copied > self._short_tokens * CHARS_PER_COMPLETION_TOKEN:
+                return self._max_tokens
+        items = len(payload.get("provisions") or payload.get("drafts") or [])
+        if not items or self._short_tokens == self._max_tokens:
+            return self._short_tokens
+        # Groq sets the longest answer aside before it accepts a request, so a request about one
+        # term should not have to wait for room for ten. Real answers used about half of this.
+        enough = BASE_ANSWER + items * ITEM_ANSWER + int(copied / CHARS_PER_COMPLETION_TOKEN)
+        return min(enough, self._short_tokens)
+
     def _attempt[T: BaseModel](
-        self, agent: str, system: str, payload: dict, schema: type[T], tools: Sequence[Tool]
+        self, agent: str, system: str, payload: dict, schema: type[T], tools: Sequence[Tool],
+        budget: int, stats: CallStats,
     ) -> LLMResult[T]:
         """Groq cannot combine tools with a structured answer, so they are separate requests."""
         messages: list[dict] = [
             {"role": "system", "content": system},
-            {"role": "user", "content": json.dumps(payload, ensure_ascii=False, indent=1)},
+            {"role": "user", "content": _compact(payload)},
         ]
         calls: list[ToolCall] = []
         responses: list[ChatCompletion] = []
         if tools:
             response = self._create(
-                agent, messages, tools=[_tool_schema(t) for t in tools], tool_choice="required"
+                agent, messages, budget, stats,
+                tools=[_tool_schema(t) for t in tools], tool_choice="required",
             )
             responses.append(response)
             results = self._run_tools(response, tools, calls)
             messages.append(
                 {
                     "role": "user",
-                    "content": "Tool results:\n" + json.dumps(results, ensure_ascii=False, indent=1),
+                    "content": "Tool results:\n" + _compact(results),
                 }
             )
-        response = self._create(agent, messages, response_format=self._response_format(schema))
+        response = self._create(
+            agent, messages, budget, stats, response_format=self._response_format(schema)
+        )
         responses.append(response)
 
         choice = response.choices[0]
         # Read the answer only at the one stop that means it is complete.
         if choice.finish_reason != "stop":
-            raise LLMOutputError(f"the model stopped early ({choice.finish_reason})")
+            reason = "answer_cut_off" if choice.finish_reason == "length" else "stopped_early"
+            raise LLMOutputError(f"the model stopped early ({choice.finish_reason})", reason)
         if not choice.message.content:
-            raise LLMOutputError("the model returned no answer")
+            raise LLMOutputError("the model returned no answer", "empty_answer")
         try:
             parsed = schema.model_validate_json(choice.message.content)
         except ValidationError as exc:
             # "from None": the original error quotes contract text, which must not reach logs.
             raise LLMOutputError(
-                f"the answer did not match the expected format ({exc.error_count()} problems)"
+                f"the answer did not match the expected format ({exc.error_count()} problems)",
+                "wrong_format",
             ) from None
         usage = [r.usage for r in responses if r.usage]
         return LLMResult(
@@ -168,23 +210,32 @@ class GroqLLM:
             "json_schema": {
                 "name": schema.__name__,
                 "strict": self._model in STRICT_MODELS,
-                "schema": schema.model_json_schema(),
+                "schema": _without_titles(schema.model_json_schema()),
             },
         }
 
-    def _create(self, agent: str, messages: list[dict], **options) -> ChatCompletion:
+    def _create(
+        self, agent: str, messages: list[dict], budget: int, stats: CallStats, **options
+    ) -> ChatCompletion:
         request = {
             "model": self._model,
             "messages": messages,
-            "max_completion_tokens": self._max_tokens,
+            "max_completion_tokens": budget,
             **options,
         }
         if self._effort:
             request |= {"reasoning_effort": self._effort, "include_reasoning": False}
+        if self._tier:
+            request["service_tier"] = self._tier
         with self._tracer.observe(f"{agent}.groq", "generation", model=self._model) as span:
-            response = self._send(request)
+            response = self._send(request, stats)
+            if usage := response.usage:  # a cut-off answer is paid for as well
+                stats.input_tokens += usage.prompt_tokens
+                stats.output_tokens += usage.completion_tokens
+                details = getattr(usage, "prompt_tokens_details", None)
+                stats.cached_tokens += getattr(details, "cached_tokens", None) or 0
             if not response.choices:
-                raise LLMOutputError("the model returned no answer")
+                raise LLMOutputError("the model returned no answer", "empty_answer")
             choice, usage = response.choices[0], response.usage
             span.update(
                 content=choice.message.model_dump(mode="json", exclude={"reasoning"}),
@@ -196,19 +247,34 @@ class GroqLLM:
             )
         return response
 
-    def _send(self, request: dict) -> ChatCompletion:
+    def _send(self, request: dict, stats: CallStats) -> ChatCompletion:
         """Send one request. This is the only place that waits or retries.
 
         Errors are raised "from None" because Groq's messages can repeat the model's output.
         """
         deadline = time.monotonic() + REQUEST_BUDGET
-        failures = 0
+        failures, again, refused = 0, False, False
+        ticket = self._pacer.ticket()
+        size = sum(len(m["content"]) for m in request["messages"])
+        size += len(_compact([request.get("response_format"), request.get("tools")]))
         while True:
             if blocked := self.quota_block():
                 raise _copy(blocked)
-            self._gate.wait(deadline)
+            prompt = size / self._chars_per_token
+            needed = prompt + self._answer_share * request["max_completion_tokens"]
+            with stats.time("limited" if refused else "queued"):
+                self._pacer.enter(
+                    ticket, needed, deadline, again=again, too_late=_rate_limited, closed=_stopping
+                )
+            stats.requests += 1
+            again, refused = True, False
             try:
-                return self._client.chat.completions.create(**request)
+                with stats.time("answering"):
+                    raw = self._client.chat.completions.with_raw_response.create(**request)
+                    response = raw.parse()
+                longest = request["max_completion_tokens"]
+                self._learn(ticket, size, needed, longest, response, raw.headers, stats)
+                return response
             except groq.RateLimitError as exc:
                 delay = _retry_after(exc)
                 if _limit_period(exc) == "day":
@@ -219,11 +285,19 @@ class GroqLLM:
                     if failures >= FAILURES:
                         raise _rate_limited(None) from None
                     delay = _backoff(failures)
+                reason = _limit_reason(exc)
+                if reason == "tokens_per_minute":
+                    self._correct_share(exc, prompt, request["max_completion_tokens"])
+                    needed = prompt + self._answer_share * request["max_completion_tokens"]
+                # A moment more than asked, so that another server does not return at the same time.
+                pause = delay + random.uniform(0, min(delay * 0.1, 1))
+                limit = _number(exc.response.headers, "x-ratelimit-limit-tokens")
+                self._pacer.refused(ticket, pause, needed, limit)
                 if time.monotonic() + delay > deadline:
                     raise _rate_limited(delay) from None
                 log.info("Groq rate limit: pausing for %.0f seconds", delay)
-                # The extra moment keeps threads from all returning at the same instant.
-                self._gate.pause(delay + random.uniform(0, min(delay * 0.1, 1)))
+                stats.retry(reason)
+                refused = True
                 continue
             except groq.AuthenticationError:
                 raise LLMUnavailable(
@@ -231,7 +305,8 @@ class GroqLLM:
                 ) from None
             except groq.PermissionDeniedError:
                 raise LLMUnavailable(
-                    "This API key may not use the configured model.", "configuration", retryable=False
+                    "This API key may not use the configured model"
+                    + (" or service tier." if self._tier else "."), "configuration", retryable=False
                 ) from None
             except groq.NotFoundError:
                 raise LLMUnavailable(
@@ -242,25 +317,67 @@ class GroqLLM:
             except groq.APIStatusError as exc:
                 code = _error_code(exc)
                 if exc.status_code == 422 or code in OUTPUT_ERRORS:
-                    raise LLMOutputError(f"Groq rejected the model's output ({code})") from None
+                    raise LLMOutputError(
+                        f"Groq rejected the model's output ({code})", "rejected_by_groq"
+                    ) from None
                 log.error("Groq API error %s (%s)", exc.status_code, code)
                 if exc.status_code == 413:
                     raise LLMTooLarge("the text is too large for your Groq plan's token limit") from None
+                if exc.status_code == 498 and request.pop("service_tier", None):
+                    # Flex has no room now. The normal tier has lower limits, but it does answer.
+                    log.info("Groq Flex is full: using the normal tier for this request")
+                    stats.retry("flex_full")
+                    continue
                 problem = f"Groq returned an error ({exc.status_code})."
+                if self._tier and exc.status_code == 400:
+                    problem += " Check that your Groq plan allows GROQ_SERVICE_TIER."
+                reason = f"groq_error_{exc.status_code}"
                 if exc.status_code < 500 and exc.status_code not in (408, 498):
                     raise LLMUnavailable(problem, "configuration", retryable=False) from None
                 delay = _retry_after(exc)
             except groq.APITimeoutError:
-                problem, delay = "Groq took too long to answer.", None
+                problem, delay, reason = "Groq took too long to answer.", None, "timeout"
             except groq.APIConnectionError:
-                problem, delay = "Groq could not be reached.", None
+                problem, delay, reason = "Groq could not be reached.", None, "connection_failed"
+            finally:
+                self._pacer.failed(ticket)  # does nothing if the outcome is already recorded
 
             failures += 1
             delay = _backoff(failures) if delay is None else delay
             if failures >= FAILURES or time.monotonic() + delay > deadline:
                 raise LLMUnavailable(f"{problem} Try again in a few minutes.")
             log.info("%s Retrying in %.1f seconds", problem, delay)
-            self._gate.sleep(delay)
+            with stats.time("backing_off"):
+                self._pacer.back_off(ticket, delay, _stopping)
+            stats.retry(reason)
+
+    def _learn(
+        self, ticket: int, size: int, needed: float, longest: int, response: ChatCompletion,
+        headers, stats: CallStats,
+    ) -> None:
+        """Correct the estimates with what Groq reports."""
+        stats.estimated_tokens += round(needed)
+        used = 0.0
+        if usage := response.usage:
+            details = getattr(usage, "prompt_tokens_details", None)
+            cached = getattr(details, "cached_tokens", None) or 0
+            used = usage.prompt_tokens + usage.completion_tokens - cached
+            if usage.prompt_tokens:
+                # Halfway, so that one unusual text does not upset the next estimate.
+                measured = min(max(size / usage.prompt_tokens, 1.0), 8.0)
+                self._chars_per_token = (self._chars_per_token + measured) / 2
+        left = _number(headers, "x-ratelimit-remaining-tokens")
+        if left is not None and usage:
+            # Groq took this figure when it accepted the request, with the longest possible answer
+            # set aside. What was not used comes back. Without this, the estimate only ever falls.
+            left += max(usage.prompt_tokens + longest - used, 0.0)
+        self._pacer.answered(ticket, used, _number(headers, "x-ratelimit-limit-tokens"), left)
+
+    def _correct_share(self, exc: groq.RateLimitError, prompt: float, longest: int) -> None:
+        """Groq's refusal often says how many tokens it counted. Without that, assume more."""
+        found = re.search(r"\bRequested ~?(\d+)", _error_text(exc))
+        share = (int(found[1]) - prompt) / longest if found else self._answer_share + 0.1
+        self._answer_share = min(max(share, 0.0), 1.0)
 
     def _run_tools(
         self, response: ChatCompletion, tools: Sequence[Tool], calls: list[ToolCall]
@@ -286,6 +403,39 @@ class GroqLLM:
         if not calls:
             raise LLMOutputError("the model made no valid tool call")
         return results
+
+
+def _compact(value: object) -> str:
+    """JSON without indentation or spaces between its parts. Text inside it is unchanged."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _without_titles(schema: dict) -> dict:
+    """Pydantic names every field twice, as "rule_id" and as "Rule Id". Groq counts both copies in
+    every request, and the second one says nothing."""
+
+    def clean(node, names=False):
+        if isinstance(node, dict):
+            return {
+                key: clean(value, names=not names and key in ("properties", "$defs"))
+                for key, value in node.items()
+                if names or key != "title"  # a field may itself be called "title"
+            }
+        return [clean(value) for value in node] if isinstance(node, list) else node
+
+    return clean(schema)
+
+
+def _number(headers, name: str) -> float | None:
+    try:
+        value = float(headers.get(name, ""))
+    except ValueError:
+        return None
+    return value if 0 <= value < float("inf") else None
+
+
+def _stopping() -> LLMUnavailable:
+    return LLMUnavailable("The server is shutting down.", "stopped")
 
 
 def _tool_schema(tool: Tool) -> dict:
@@ -325,6 +475,15 @@ def _limit_period(exc: groq.RateLimitError) -> Literal["day", "minute", "unknown
     if exc.response.headers.get("x-ratelimit-remaining-requests", "").strip() == "0":
         return "day"
     return "unknown"
+
+
+def _limit_reason(exc: groq.RateLimitError) -> str:
+    text = _error_text(exc)
+    if re.search(r"\btokens per minute\b|\bTPM\b", text, re.IGNORECASE):
+        return "tokens_per_minute"
+    if re.search(r"\brequests per minute\b|\bRPM\b", text, re.IGNORECASE):
+        return "requests_per_minute"
+    return "rate_limit"
 
 
 def _retry_after(exc: groq.APIStatusError) -> float | None:

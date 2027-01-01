@@ -19,6 +19,16 @@ body {
   outline-offset: 2px;
 }
 
+/* Shows that work is going on, without claiming how much is left. */
+@keyframes sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+
 @page {
   margin: 16mm;
 }

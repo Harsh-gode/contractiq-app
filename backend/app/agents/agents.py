@@ -18,7 +18,7 @@ from app.domain.agent_io import (
     RedlineReviewOutput,
 )
 from app.domain.models import ContractDocument, Playbook, Provision, StageExecution
-from app.llm.base import LLM, LLMOutputError, LLMResult
+from app.llm.base import LLM, CallStats, LLMOutputError, LLMResult, LLMUnavailable
 from app.pipeline.batching import Batch
 from app.pipeline.saved import SavedAnswers
 from app.playbook.tool import rule_for_agent
@@ -71,6 +71,7 @@ class Agents:
         self._playbook = playbook
         self._saved = saved
         self._guard = guard
+        self.unfinished: list[CallStats] = []  # calls that ended the review, so have no record
 
     def extract(
         self, run_id: str, contract: ContractDocument, batch: Batch, problems: list[str]
@@ -142,24 +143,58 @@ class Agents:
         system, version = load_prompt(prompt)
         started = time.perf_counter()
         key = hashlib.sha256(
-            json.dumps([prompt, version, payload], sort_keys=True).encode()
+            json.dumps(
+                # Any change to these could change the answer, so it must be asked for again.
+                [
+                    getattr(self._llm, "identity", self._llm.provider),
+                    prompt, version, schema.model_json_schema(), payload,
+                ],
+                sort_keys=True,
+            ).encode()
         ).hexdigest()
         result, error = self._saved.get(key, schema) if self._saved else None, None
+        stats = None
         reused = result is not None
         if not reused:
             self._guard()
             try:
                 result = self._llm.run(agent=prompt, system=system, payload=payload, schema=schema)
+                stats = result.stats
                 # A partial answer is not kept, because it must be asked for again.
                 if self._saved and is_complete(payload, result.parsed):
                     self._saved.put(key, result)
             except LLMOutputError as exc:
-                error = str(exc)
+                error, stats = str(exc), exc.stats
+            except LLMUnavailable as exc:
+                if exc.stats:
+                    self.unfinished.append(exc.stats)
+                raise
         output = None
         if result:
             output = {"answer": result.parsed.model_dump(mode="json")}
             if reused:
                 output["reused"] = True  # from an earlier attempt, so it cost nothing now
+        if stats:  # every attempt, so an answer that was cut off is counted too
+            cost = {
+                "input_tokens": stats.input_tokens,
+                "output_tokens": stats.output_tokens,
+                "cached_tokens": stats.cached_tokens,
+                "estimated_tokens": stats.estimated_tokens,
+                "waiting_ms": round(stats.waiting * 1000),
+                "queued_ms": round(stats.queued * 1000),
+                "limited_ms": round(stats.limited * 1000),
+                "backing_off_ms": round(stats.backing_off * 1000),
+                "answering_ms": round(stats.answering * 1000),
+                "requests": stats.requests,
+                "refused": stats.refused,
+                "retries": stats.retries,
+                "retry_reasons": stats.retry_reasons,
+            }
+        else:
+            cost = {
+                "input_tokens": (0 if reused else result.input_tokens) if result else None,
+                "output_tokens": (0 if reused else result.output_tokens) if result else None,
+            }
         record = StageExecution(
             run_id=run_id,
             stage=stage,
@@ -171,8 +206,7 @@ class Agents:
             provider=self._llm.provider,
             model=result.model if result else None,
             prompt_version=version,
-            input_tokens=(0 if reused else result.input_tokens) if result else None,
-            output_tokens=(0 if reused else result.output_tokens) if result else None,
+            **cost,
             duration_ms=int((time.perf_counter() - started) * 1000),
         )
         return AgentCall(result, error, record)

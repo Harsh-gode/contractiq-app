@@ -1,7 +1,7 @@
 # Deployment
 
 Backend on Render, frontend on Vercel, both from one GitHub repository. **The version described here has not been deployed yet.**
-It adds sign-in, so the frontend and backend must be updated together: the old frontend cannot talk to the new backend.
+Update the backend first and the frontend straight after: the progress page needs fields that the earlier backend does not send.
 
 ## 1. Render: New > Web Service
 
@@ -83,11 +83,17 @@ After:
 
 ## Rollback
 
-1. Vercel: **Deployments**, choose the previous one, **Promote to Production**.
-2. Render: **Events**, choose the previous deploy, **Rollback**.
+1. Vercel: **Deployments**, choose the previous one, **Promote to Production**. Each deployment has the backend address of its
+   build inside it, so the earlier site calls the earlier backend again.
+2. If `VITE_API_BASE_URL` was changed, set it back, or the next build will use the new backend.
+3. Only if the same Render service was updated: **Events**, choose the previous deploy, **Rollback**. If the new version runs as
+   a separate service, leave the old one as it is.
 
-Roll back both, because the versions do not mix. The earlier backend ignores the database file, so accounts are still there when
-you go forward again.
+The new frontend needs the new backend, so never roll back the backend alone.
+
+**With a disk, back up the database file before every update.** An earlier version does not start with a file that a later one has
+written to, because it does not know the newer fields. Give it the backup, or an empty file through `CONTRACTIQ_DATABASE`. Never
+let two services or versions use one file. On the free plan there is no file to protect: each deploy starts empty.
 
 ## Limits
 

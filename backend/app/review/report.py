@@ -79,6 +79,7 @@ UNCERTAIN = {
     EscalationReason.PROVISION_AMBIGUOUS,
     EscalationReason.ASSESSMENT_INCOMPLETE,
     EscalationReason.VALIDATOR_DISAGREES,
+    EscalationReason.POSSIBLE_RULE_MISSED,
 }
 LIMITATIONS = [
     "ContractIQ gives AI-assisted analysis to support a human reviewer. It is not legal advice and "

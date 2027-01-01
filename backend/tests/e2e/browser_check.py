@@ -105,7 +105,7 @@ def main(shots: Path) -> None:
         expect(page.get_by_role("heading", name="Reviewing the contract")).to_be_visible()
         page.wait_for_timeout(1700)
         shot("2-progress")
-        expect(page.get_by_text(re.compile(r"\d+ of \d+ done"))).to_be_visible(timeout=15_000)
+        expect(page.get_by_text(re.compile(r"\d+ of \d+ requests done"))).to_be_visible(timeout=15_000)
         expect(page.get_by_text("11 of 13 findings left")).to_be_visible(timeout=40_000)
         run_url = page.url
 

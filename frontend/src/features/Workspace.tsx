@@ -14,7 +14,11 @@ const needsDecision = (v: FindingView) =>
 /** Most serious first. Terms without a rule come last; contract order breaks ties. */
 const RANK = { HIGH: 0, MEDIUM: 1, LOW: 2 };
 const bySeverity = (a: FindingView, b: FindingView) => {
-  const rank = (v: FindingView) => RANK[v.bundle.finding.severity ?? "LOW"];
+  // A rule may have been missed, and its severity with it, so these come first as well.
+  const rank = (v: FindingView) =>
+    v.bundle.finding.escalation_reasons.includes("POSSIBLE_RULE_MISSED")
+      ? RANK.HIGH
+      : RANK[v.bundle.finding.severity ?? "LOW"];
   return rank(a) - rank(b);
 };
 
@@ -29,11 +33,13 @@ export function Workspace({
   run,
   playbook,
   defaultReviewer,
+  justFinished,
   onRunChange,
 }: {
   run: Run;
   playbook: Playbook;
   defaultReviewer: string;
+  justFinished: boolean;
   onRunChange: () => void;
 }) {
   const { data, error, reload } = useLoad(
@@ -101,6 +107,11 @@ export function Workspace({
         <div className="min-w-0">
           <h1 className="truncate font-semibold">{contract.filename}</h1>
           <p className="text-sm text-muted">
+            {justFinished && !locked && (
+              <span role="status" className="font-medium text-emerald-800">
+                ✓ Review finished ·{" "}
+              </span>
+            )}
             {STATUS[run.status]}
             {!locked && ` · ${open.length} of ${findings.length} findings left to decide`}
           </p>

@@ -11,6 +11,12 @@ def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, "").strip() or default
 
 
+def _service_tier(value: str) -> str:
+    if value not in ("", "flex"):
+        raise ValueError("GROQ_SERVICE_TIER must be empty or flex")
+    return value
+
+
 @dataclass(frozen=True)
 class Settings:
     # Secrets are kept out of repr so they cannot reach a log line.
@@ -20,6 +26,11 @@ class Settings:
     effort: str = "medium"  # empty for models without reasoning
     # Groq counts this towards the tokens-per-minute limit, so a high value can block requests.
     max_completion_tokens: int = 4096
+    # For answers that do not repeat the contract. One that is cut off is asked for again with the
+    # full amount above.
+    short_completion_tokens: int = 2048
+    # "flex" gives paying Groq customers 10 times the limits at the normal price. Empty is normal.
+    service_tier: str = ""
     llm_concurrency: int = 2
     max_runs_per_day: int = 30
     review_minutes: int = 60  # a review that takes longer stops and keeps its progress
@@ -49,6 +60,10 @@ class Settings:
             max_completion_tokens=int(
                 _env("GROQ_MAX_COMPLETION_TOKENS", str(cls.max_completion_tokens))
             ),
+            short_completion_tokens=int(
+                _env("GROQ_SHORT_COMPLETION_TOKENS", str(cls.short_completion_tokens))
+            ),
+            service_tier=_service_tier(_env("GROQ_SERVICE_TIER", cls.service_tier)),
             llm_concurrency=int(_env("CONTRACTIQ_LLM_CONCURRENCY", str(cls.llm_concurrency))),
             max_runs_per_day=int(_env("CONTRACTIQ_MAX_RUNS_PER_DAY", str(cls.max_runs_per_day))),
             review_minutes=int(

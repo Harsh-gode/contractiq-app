@@ -32,6 +32,8 @@ def decide(
 
     if verdict == Verdict.UNMAPPED or rule is None:
         reasons.append(Reason.NO_PLAYBOOK_POSITION)
+    if any(c.check == CheckName.TOPIC_MATCH and not c.passed for c in checks):
+        reasons.append(Reason.POSSIBLE_RULE_MISSED)
     if verdict == Verdict.NEEDS_CLARIFICATION:
         if rule is not None and rule.clarification is not None:
             reasons.append(Reason.RULE_AMBIGUOUS)

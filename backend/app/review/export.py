@@ -28,6 +28,7 @@ REASONS = {
     EscalationReason.ASSESSMENT_INCOMPLETE: "The assessment could not be completed",
     EscalationReason.NO_PLAYBOOK_POSITION: "No confirmed playbook rule applies",
     EscalationReason.CONTRACT_SILENT: "The contract says nothing on this rule",
+    EscalationReason.POSSIBLE_RULE_MISSED: "The wording suggests a playbook rule that no agent applied",
     EscalationReason.VALIDATOR_DISAGREES: "The blind validator did not confirm the finding",
     EscalationReason.REDLINE_MISSING: "No usable replacement wording was drafted",
     EscalationReason.REDLINE_FAILS_RULE: "The draft wording did not pass validation",
@@ -38,6 +39,7 @@ REASONS = {
 CHECKS = {
     CheckName.QUOTE_GROUNDED: "Evidence matches the contract",
     CheckName.RULE_RETRIEVED: "Rule reference is genuine",
+    CheckName.TOPIC_MATCH: "Wording matches the rule applied",
     CheckName.ASSESSMENT_COMPLETED: "Assessment completed",
     CheckName.BLIND_VERDICT: "Blind second verdict agrees",
     CheckName.REDLINE_RULE: "Draft meets the rule",

@@ -121,12 +121,27 @@ export interface Run {
   created_at: string;
 }
 
+export type Stage =
+  | "extraction"
+  | "evidence_check"
+  | "assessment"
+  | "redline"
+  | "second_check"
+  | "redline_check"
+  | "finalisation";
+export type Activity = "queued" | "processing" | "waiting" | "retrying" | "checking" | "saving";
+
 /** A run with its live position, which only GET /runs/{id} returns. */
 export interface RunView extends Run {
   done: number;
   total: number;
   queue_ahead: number;
-  waiting_seconds: number;
+  stage: Stage | "";
+  stage_round: number; // 2 or more when a stage had to be repeated
+  stages_done: Stage[];
+  activity: Activity | "";
+  waiting_seconds: number; // until the next request, while waiting or retrying
+  elapsed_seconds: number;
 }
 
 export interface RunSummary {

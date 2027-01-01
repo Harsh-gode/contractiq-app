@@ -52,7 +52,12 @@ class RunView(Run):
     done: int = 0
     total: int = 0
     queue_ahead: int = 0
+    stage: str = ""
+    stage_round: int = 1
+    stages_done: list[str] = []
+    activity: str = ""  # empty when the review is not queued or running
     waiting_seconds: int = 0
+    elapsed_seconds: int = 0
 
 
 class ContractSummary(Record):

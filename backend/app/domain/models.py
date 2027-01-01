@@ -397,6 +397,18 @@ class StageExecution(Record):
     input_tokens: int | None = None
     output_tokens: int | None = None
     duration_ms: int = Field(ge=0)
+    # For agent calls that reached the provider. Waiting and answering are parts of the duration.
+    waiting_ms: int | None = None
+    queued_ms: int | None = None  # the three parts of waiting
+    limited_ms: int | None = None
+    backing_off_ms: int | None = None
+    answering_ms: int | None = None
+    requests: int | None = None
+    refused: int | None = None  # requests turned away because of a limit
+    retries: int | None = None
+    retry_reasons: dict[str, int] | None = None  # how many retries each reason caused
+    cached_tokens: int | None = None
+    estimated_tokens: int | None = None  # input and output expected before sending
     finished_at: datetime = Field(default_factory=now)
 
 

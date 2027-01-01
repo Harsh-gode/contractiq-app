@@ -64,6 +64,9 @@ ID is accepted only if it is in the playbook the agent was given.
 every rule must be assessed or recorded as not addressed by the contract. The title and opening text are not assessed;
 the report says so.
 
+**Missed rules.** If no agent linked a term to a rule but its words are plainly about one, such as "indemnify", code flags the
+term and names the rule (`app/pipeline/topics.py`). It never applies the rule: the verdict stays UNMAPPED and a person decides.
+
 **Numeric rules.** The agent extracts "7 days"; code confirms that value and unit appear in the quote and compares it
 with 30. The same comparison runs on the replacement text, using the validator's reading. No model can overrule a number.
 Wording code cannot read exactly, such as "one month", is escalated rather than converted.
@@ -184,7 +187,7 @@ on the way in and out. Changes are all-or-nothing, in memory and in the file, an
 | `POST /api/contracts/{id}/runs` | Start a run, returns 202 |
 | `POST /api/runs/{id}/cancel` | Stop a review; it can be resumed |
 | `GET /api/runs` | Your past reviews |
-| `GET /api/runs/{id}` | Status and stage progress; the UI polls this |
+| `GET /api/runs/{id}` | Status, current stage, whether it is processing, waiting or retrying, and for how long; the UI polls this |
 | `GET /api/runs/{id}/findings` | Findings, redlines and checks |
 | `POST /api/findings/{id}/decisions` | Record a human decision |
 | `GET /api/runs/{id}/audit` | Audit trail |
@@ -214,12 +217,31 @@ provider is deferred.
 - Each answer in a group names its item. Code asks again for items that are missing or answered twice, and divides a group
   that fails, up to twice. A group is sized so that prompt and answer stay under 8,000 tokens.
 - Unusable output is retried a fixed number of times, then the finding is escalated. No substitute answer is ever made up.
-- `GroqLLM._send` is the only retry layer; the SDK's own retries are off. A per-minute limit pauses all agents together.
+- Requests queue in order (`app/llm/pacing.py`). Each is sent when it should fit the tokens left this minute, judged from Groq's
+  headers, the tokens really used and the sizes in earlier refusals. A refused request keeps its place and waits as long as Groq asked.
+- `GroqLLM._send` is the only retry layer; the SDK's own retries are off. A per-minute limit holds back all agents.
   Outages and timeouts are retried with growing, randomised waits. One request may take at most five minutes.
 - A daily limit is recognised from Groq's message or headers, never from the length of the wait. It stops the run at once
   and blocks new ones until it resets.
 - The extraction answer repeats the contract, so batches are sized from `GROQ_MAX_COMPLETION_TOKENS`.
+- Groq sets the longest possible answer aside before it accepts a request and returns the rest later. So a request about few
+  terms asks for less room than one about ten, and tokens that come back are counted as free again.
+- `GROQ_SERVICE_TIER=flex` uses Groq's Flex tier: 10 times the limits at the normal price, for paying customers. It is off by
+  default. A request that Flex has no room for (error 498) uses the normal tier.
+- Extraction, and drafts of long passages, may use up to 4,096 tokens for an answer; the rest may use up to 2,048 (`GROQ_SHORT_COMPLETION_TOKENS`). An unusable answer is asked for again with the full
+  amount, and only then is its group divided.
+- Data is sent as compact JSON, without indentation. Automatic field titles are left out of the answer schemas.
+- Saved answers are reused only for the same contract, request, prompt, schema, model and reasoning setting.
+- The extraction retry sends the whole batch, not only the clauses with problems: reading it all again can also correct a
+  wrong topic, which the evidence checks do not look at.
 - Error text from Groq can repeat contract wording, so it is never logged or shown.
+
+**Timing.** Every agent call stores its duration, the time spent waiting for a rate limit and for Groq's answer, its requests,
+tokens, and retries with the reason for each (such as `tokens_per_minute` or `answer_cut_off`). Every review stores a `timing` record with the seconds spent in each stage and in total since Start was
+pressed. Both are in `GET /api/runs/{id}/stages` and in the server log, without contract text.
+
+In the `timing` record, `clock_seconds` is real time: answering, waiting for Groq's limits, and ContractIQ's own work. The
+`queued`, `limited`, `backing_off` and `answering` seconds are added up per call, so overlapping calls can exceed the total.
 
 **Tracing.** With Langfuse keys set, each review is one trace: workflow, stage, agent, then model call or tool call, with
 token counts. Contract text is left out unless `LANGFUSE_CAPTURE_CONTENT=true`, because contracts are confidential. The
