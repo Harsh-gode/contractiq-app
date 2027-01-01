@@ -1,23 +1,54 @@
-import { useCallback, useRef, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { DeleteContract } from "../components/DeleteContract";
 import { Button, Notice, Spinner } from "../components/ui";
 import { useLoad } from "../components/useLoad";
 import { formatDate, isRunning, STATUS } from "../labels";
+import { useSession, useSessionEnded } from "../session";
 import type { Contract, ContractSummary, Health, RunSummary } from "../types";
 
-const loadHistory = () => Promise.all([api.runs(), api.contracts()]);
+type History = [RunSummary[], ContractSummary[]];
 
-export function HomePage({ health }: { health: Health }) {
-  const aiConfigured = health.ai_configured;
+const POINTS = [
+  ["Evidence you can check", "Findings quote the exact contract wording, matched to the original in code, with the clause and, for a PDF, the page."],
+  ["A second, independent check", "Another agent judges each term without seeing the first answer. When they disagree, you are told."],
+  ["Replacement wording", "Terms that break the playbook come with a draft that is checked against the same rule."],
+  ["You decide", "The AI only suggests. The report keeps its findings apart from your decisions."],
+];
+
+/** `health` is null until the server has answered. Choosing a file does not have to wait for that. */
+export function HomePage({
+  health,
+  failure,
+  onRetry,
+}: {
+  health: Health | null;
+  failure: string | null;
+  onRetry: () => void;
+}) {
+  const session = useSession();
+  const ended = useSessionEnded();
+  const token = session?.token;
+  const guest = !session?.account;
+  const aiConfigured = health?.ai_configured ?? true;
   const navigate = useNavigate();
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<"upload" | "sample" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [sent, setSent] = useState(0);
-  const history = useLoad(loadHistory);
+  const history = useLoad(
+    useCallback(
+      async (): Promise<History> => (token ? Promise.all([api.runs(), api.contracts()]) : [[], []]),
+      [token],
+    ),
+  );
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), 4000);
+    return () => clearTimeout(timer);
+  }, []);
   const [runs, contracts] = history.data ?? [null, []];
   const unreviewed = contracts.filter((c) => c.reviews === 0);
 
@@ -59,11 +90,29 @@ export function HomePage({ health }: { health: Health }) {
   return (
     <div className="mx-auto w-full max-w-5xl space-y-10 px-6 py-10">
       <section className="space-y-5">
+        {failure ? (
+          <Notice tone="error" action={<Button onClick={onRetry}>Try again</Button>}>
+            {failure}
+          </Notice>
+        ) : (
+          !health &&
+          slow && (
+            <Notice tone="warning">
+              The server is waking up, which can take about a minute. You can choose a file already.
+            </Notice>
+          )
+        )}
+        {ended && !session && (
+          <Notice tone="warning">
+            Your last session has ended, and its contracts and reviews are no longer available. Upload a
+            contract to start a new one.
+          </Notice>
+        )}
         <div>
-          <h1 className="text-2xl font-semibold">Review a contract</h1>
-          <p className="mt-1 max-w-2xl text-muted">
-            ContractIQ checks each clause against the playbook, quotes the exact wording and drafts
-            replacement language. You decide on every change.
+          <h1 className="text-3xl font-semibold">Know what your contract commits you to.</h1>
+          <p className="mt-2 max-w-2xl text-muted">
+            Upload your contract. Let AI identify risks, explain problematic clauses and suggest better
+            wording. No account needed.
           </p>
         </div>
         <div
@@ -88,7 +137,7 @@ export function HomePage({ health }: { health: Health }) {
               disabled={!aiConfigured || busy !== null}
               onClick={() => input.current?.click()}
             >
-              Choose a file
+              Upload Your Contract
             </Button>
             <Button
               busy={busy === "sample"}
@@ -125,11 +174,16 @@ export function HomePage({ health }: { health: Health }) {
         </div>
         {error && <Notice tone="error">{error}</Notice>}
         <p className="text-sm text-muted">
-          AI-assisted analysis, not legal advice. Contract text is sent to Groq during a review.
-          {health.retention_days > 0 && ` Uploads are deleted after ${health.retention_days} days.`}
+          ContractIQ is AI-assisted and is not a substitute for qualified legal advice. Contract text is
+          sent to Groq, the AI service, during a review.{" "}
+          {health &&
+            (guest
+              ? `Only this browser can open your contracts. They are deleted after ${health.guest_idle_hours} hours without use, or ${health.guest_max_days} days at most, and sooner if this demo server restarts.`
+              : health.retention_days > 0 && `Uploads are deleted after ${health.retention_days} days.`)}
         </p>
       </section>
 
+      {session && (
       <section>
         <h2 className="mb-3 text-lg font-semibold">Past reviews</h2>
         {runs && runs.length > 0 && <Summary runs={runs} />}
@@ -147,11 +201,31 @@ export function HomePage({ health }: { health: Health }) {
           <HistoryTable runs={runs} onDeleted={deleted} onError={setError} />
         )}
       </section>
+      )}
 
       {unreviewed.length > 0 && (
         <section>
           <h2 className="mb-3 text-lg font-semibold">Uploaded, not reviewed</h2>
           <Uploads contracts={unreviewed} onDeleted={deleted} onError={setError} />
+        </section>
+      )}
+
+      {!session && (
+        <section aria-label="What you get" className="space-y-8">
+          <dl className="grid gap-5 sm:grid-cols-2">
+            {POINTS.map(([title, detail]) => (
+              <div key={title} className="border-l-2 border-navy pl-4">
+                <dt className="font-medium">{title}</dt>
+                <dd className="mt-0.5 text-sm text-muted">{detail}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="text-sm text-muted">
+            Have an account from before?{" "}
+            <Link to="/signin" className="text-navy underline">
+              Sign in
+            </Link>
+          </p>
         </section>
       )}
     </div>

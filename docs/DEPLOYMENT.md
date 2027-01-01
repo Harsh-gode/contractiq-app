@@ -23,7 +23,9 @@ Update the backend first and the frontend straight after: the progress page need
 | `CONTRACTIQ_MAX_RUNS_PER_DAY` | `2` |
 | `CONTRACTIQ_REVIEW_TIMEOUT_MINUTES` | optional, `60` by default |
 | `CONTRACTIQ_ALLOWED_ORIGINS` | the Vercel address, added in step 3 |
-| `CONTRACTIQ_SIGNUP_CODE` | an invitation code. Without it anyone can create an account and use your Groq quota |
+| `CONTRACTIQ_SIGNUP_CODE` | an invitation code for accounts. Without it anyone can create one. Guests do not need it |
+| `CONTRACTIQ_GUEST_RUNS_PER_DAY` | optional, `2` by default: reviews per guest per day |
+| `CONTRACTIQ_CLIENT_IP_HEADER` | `CF-Connecting-IP`, after the test below |
 | `CONTRACTIQ_DATABASE` | a path on a persistent disk, such as `/var/data/contractiq.db`. See "Keeping data" |
 | `CONTRACTIQ_RETENTION_DAYS` | optional, `30` by default |
 
@@ -46,6 +48,19 @@ The address is built into the site, so redeploy after changing it.
 Set `CONTRACTIQ_ALLOWED_ORIGINS` on Render to the exact Vercel address, such as `https://contractiq.vercel.app`. Render
 redeploys. Vercel preview addresses differ and are blocked unless added, separated by commas.
 
+## Limits per visitor address
+
+Render's proxy passes on whatever a visitor writes in `X-Forwarded-For`, so never use that. Render is reported to sit behind
+Cloudflare, which sets `CF-Connecting-IP`, but Render does not document this. So test it after setting the variable. This sends
+12 requests with made-up addresses, and uses no Groq quota:
+
+```
+for i in $(seq 1 12); do curl -s -o /dev/null -w "%{http_code} " -X POST -H "CF-Connecting-IP: 198.51.100.$i" https://YOUR-BACKEND/api/guest; done
+```
+
+Two results are safe: ten `201` and then `429` (the made-up address was replaced), or only `403` (it was refused). Twelve `201`
+mean that visitors can fake it: remove the variable. Your own network cannot open new sessions for an hour afterwards.
+
 ## Keeping data
 
 **Render's free plan deletes local files at every restart, redeploy and sleep, and it sleeps after 15 idle minutes.** On that
@@ -62,7 +77,7 @@ and that is not built.
 
 Before:
 
-- [ ] `python -m pytest -n 4`, both browser checks and `npm run build` pass.
+- [ ] `python -m pytest -n 4`, all four browser checks and `npm run build` pass.
 - [ ] `git status` and `git diff --cached` show no `.env`, `.db` or key.
 - [ ] A full live check has been run and its verdicts read by a person.
 - [ ] You have decided about the disk and set `CONTRACTIQ_SIGNUP_CODE`.
@@ -76,8 +91,8 @@ Deploy, at a time when no review is running:
 After:
 
 - [ ] `/api/health` shows `ai_configured: true` and `signup_code_required: true`.
-- [ ] `/api/runs` without signing in answers 401, and `/docs` shows no API description.
-- [ ] Sign up, review the sample, record a decision, download the report, delete the contract.
+- [ ] `/api/runs` without a session answers 401, and `/docs` shows no API description.
+- [ ] Without signing up, review the sample, record a decision, download the report, delete the contract.
 - [ ] With a disk: restart the service and sign in again with the same account.
 - [ ] Groq's usage page shows about the expected number of requests.
 

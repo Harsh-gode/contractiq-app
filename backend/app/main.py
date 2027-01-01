@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from app.api.middleware import SafetyMiddleware
 from app.api.auth import router as auth_router
 from app.api.routes import router
-from app.auth.limits import RateLimiter, TooManyRequests
+from app.auth.limits import GuestLimits, RateLimiter, TooManyRequests
 from app.auth.service import AuthError, SignupError
 from app.core.config import PROJECT_ROOT, Settings
 from app.core.observability import Tracer
@@ -63,6 +63,9 @@ def create_app(
     if settings.allowed_origins and not settings.signup_code:
         log.warning("CONTRACTIQ_SIGNUP_CODE is not set: anyone can create an account.")
 
+    if settings.allowed_origins and not settings.client_ip_header:
+        log.info("CONTRACTIQ_CLIENT_IP_HEADER is not set: limits per visitor address are off.")
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         async def clean_up() -> None:
@@ -99,6 +102,7 @@ def create_app(
     app.state.runner = runner
     app.state.login_limit = RateLimiter(10, 900, "Too many failed attempts. Try again later.")
     app.state.signup_limit = RateLimiter(20, 3600, "Too many new accounts. Try again later.")
+    app.state.guest_limits = GuestLimits()
     app.state.upload_limit = RateLimiter(30, 3600, "Too many uploads. Try again later.")
     app.include_router(auth_router)
     app.include_router(router)

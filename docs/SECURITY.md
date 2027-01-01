@@ -2,7 +2,35 @@
 
 What the code does today, and what it does not. Status: tested locally; not yet deployed.
 
+## Guests
+
+Nobody needs an account. The first upload opens a guest session; a visit alone does not.
+
+| Control | How |
+|---|---|
+| Token | 256 random bits, made by the server, sent as a bearer token. The server stores only its SHA-256 hash. It is never in a URL or a log |
+| Isolation | Each guest is a separate owner with a random ID. The ownership rules below apply unchanged: another guest's record is answered with 404, like one that does not exist. There is no shared guest |
+| End | After 24 hours without use (recorded to within 5 minutes) or 7 days in any case. Then the contracts, reviews and session are deleted, within about an hour, or when a running review ends |
+| Delete now | **Your session** in the header |
+| Personal data | None is asked for. Addresses are used only for limits and only in memory. Reviewer names are typed by the guest and can be anything |
+
+| Limit | Per guest | Per address | All guests |
+|---|---|---|---|
+| Reviews | 1 at a time; 2 a day (`CONTRACTIQ_GUEST_RUNS_PER_DAY`) | 6 a day | The daily limit, shared with accounts |
+| Uploads | 15 an hour; 10 kept at once | 30 an hour | 120 an hour |
+| New sessions | | 10 an hour | 200 an hour |
+| Requests | 300 a minute | | |
+
+The server enforces all of them. Counters for addresses, uploads, sessions and requests are in memory, so a restart clears them.
+
+**What limits per address can and cannot do.** They are off until `CONTRACTIQ_CLIENT_IP_HEADER` names a header that visitors cannot
+fake. People in one office, school or mobile network can share an address, and so a limit. One person with a VPN or many
+addresses can get around them. Without them, one person can use up the day's reviews by opening new sessions; the daily limit
+still protects the Groq quota.
+
 ## Accounts and access
+
+Accounts are optional and reached at `/signin`. A guest's reviews are not moved to an account.
 
 | Control | How |
 |---|---|
@@ -50,6 +78,8 @@ to the browser, and a test checks this. Anything named `VITE_` is public.
 
 - No password reset, email verification, multi-factor sign-in or roles.
 - No encryption of the database by the application, and no automatic backups.
-- The daily review limit is shared by all users, so one user can use it up.
+- The daily review limit is shared by everyone, so a few visitors can use it up. A long contract can use a whole day of Groq's free tokens.
+- A guest who clears the browser's data, or loses it, cannot get back to their reviews.
+- A script that runs in the page could read the token from `localStorage`. The content security policy makes that unlikely.
 - Dependencies are pinned but not scanned automatically.
 - No independent security review or penetration test has been done.

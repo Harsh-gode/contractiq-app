@@ -175,6 +175,8 @@ export interface Health {
   ai_configured: boolean;
   signup_code_required: boolean;
   retention_days: number; // 0 keeps contracts until they are deleted
+  guest_idle_hours: number; // a guest session ends after this long without use
+  guest_max_days: number; // and after this long in any case
 }
 
 export interface Account {

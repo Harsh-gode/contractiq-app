@@ -33,11 +33,15 @@ class Settings:
     service_tier: str = ""
     llm_concurrency: int = 2
     max_runs_per_day: int = 30
+    guest_runs_per_day: int = 2  # for each guest, within the limit for everyone
     review_minutes: int = 60  # a review that takes longer stops and keeps its progress
     database: Path | None = None  # None keeps everything in memory
     retention_days: int = 30  # contracts and their reviews are deleted after this; 0 keeps them
     signup_code: str = field(default="", repr=False)  # empty lets anyone create an account
     allowed_origins: tuple[str, ...] = ()  # deployed frontends, besides the local one
+    # The header in which the host passes on a visitor's address. Name one only if visitors cannot
+    # set it themselves. Empty turns the limits per address off; the other limits stay.
+    client_ip_header: str = ""
     langfuse_public_key: str = ""
     langfuse_secret_key: str = field(default="", repr=False)
     langfuse_base_url: str = "https://cloud.langfuse.com"
@@ -66,6 +70,10 @@ class Settings:
             service_tier=_service_tier(_env("GROQ_SERVICE_TIER", cls.service_tier)),
             llm_concurrency=int(_env("CONTRACTIQ_LLM_CONCURRENCY", str(cls.llm_concurrency))),
             max_runs_per_day=int(_env("CONTRACTIQ_MAX_RUNS_PER_DAY", str(cls.max_runs_per_day))),
+            guest_runs_per_day=int(
+                _env("CONTRACTIQ_GUEST_RUNS_PER_DAY", str(cls.guest_runs_per_day))
+            ),
+            client_ip_header=_env("CONTRACTIQ_CLIENT_IP_HEADER"),
             review_minutes=int(
                 _env("CONTRACTIQ_REVIEW_TIMEOUT_MINUTES", str(cls.review_minutes))
             ),

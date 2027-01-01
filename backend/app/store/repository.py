@@ -3,11 +3,13 @@ each add an audit event in the same transaction. Evidence is verified against th
 
 from datetime import datetime, timedelta
 
+from app.auth.guests import expires_at
 from app.domain.enums import RunStatus, Verdict
 from app.domain.models import (
     AuditEvent,
     ContractDocument,
     FindingBundle,
+    Guest,
     Playbook,
     Provision,
     ReviewDecision,
@@ -168,10 +170,26 @@ def delete_contract(store: Store, contract_id: str) -> None:
         store.remove("contracts", [contract_id])
 
 
+def _delete_contracts_of(store: Store, owner_id: str) -> None:
+    for contract in store.where("contracts", owner_id=owner_id):
+        delete_contract(store, contract.id)
+
+
+def delete_guest(store: Store, guest: Guest) -> None:
+    """End a guest session and remove everything in it."""
+    with store.transaction():
+        _delete_contracts_of(store, guest.owner_id)
+        store.remove("guests", [guest.id])
+
+
+def has_active_run(store: Store, owner_id: str) -> bool:
+    owned = {c.id for c in store.where("contracts", owner_id=owner_id)}
+    return any(run.contract_id in owned and is_active(run) for run in store.where("runs"))
+
+
 def delete_user(store: Store, user_id: str) -> None:
     with store.transaction():
-        for contract in store.where("contracts", owner_id=user_id):
-            delete_contract(store, contract.id)
+        _delete_contracts_of(store, user_id)
         store.remove("sessions", [s.id for s in store.where("sessions", user_id=user_id)])
         store.remove("users", [user_id])
 
@@ -181,12 +199,17 @@ def remove_answers(store: Store, contract_id: str) -> None:
 
 
 def purge(store: Store, days: int) -> int:
-    """Delete contracts past the retention period, and expired sessions. 0 days keeps contracts."""
+    """Delete contracts past the retention period, expired sessions, and guests whose session ended,
+    with all their data. 0 days keeps the contracts of accounts."""
     moment = now()
     store.remove("sessions", [s.id for s in store.where("sessions") if s.expires_at <= moment])
     store.remove(
         "usage", [u.id for u in store.where("usage") if u.at < moment - timedelta(days=2)]
     )
+    for guest in store.where("guests"):
+        with store.transaction():  # a review that is running is left to finish
+            if expires_at(guest) <= moment and not has_active_run(store, guest.owner_id):
+                delete_guest(store, guest)
     removed = 0
     for contract in store.where("contracts") if days else []:
         old = contract.uploaded_at < moment - timedelta(days=days)

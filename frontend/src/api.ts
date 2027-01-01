@@ -1,4 +1,4 @@
-import { getSession, setSession, type Session } from "./session";
+import { getSession, setSession, syncSession, type Session } from "./session";
 import type {
   Contract,
   ContractSummary,
@@ -39,10 +39,10 @@ const authorization = (): Record<string, string> => {
   return session ? { Authorization: `Bearer ${session.token}` } : {};
 };
 
-/** An expired session shows the sign-in page. A wrong password while signed out does not. */
+/** A session that has ended is forgotten. A wrong password while signed out changes nothing. */
 function checkSession(status: number, sent: Record<string, string>) {
   const current = authorization().Authorization;
-  if (status === 401 && current && current === sent.Authorization) setSession(null);
+  if (status === 401 && current && current === sent.Authorization) setSession(null, true);
 }
 
 async function send(path: string, init: RequestInit, timeout: number): Promise<Response> {
@@ -89,13 +89,6 @@ const EXTENSIONS = [".pdf", ".docx", ".txt"];
 
 /** fetch cannot report how much of a file was sent, so this uses XMLHttpRequest. */
 function upload(file: File, onProgress: (sent: number) => void): Promise<Contract> {
-  // Checked here as well, because a refused upload can look like a lost connection.
-  if (!EXTENSIONS.some((e) => file.name.toLowerCase().endsWith(e))) {
-    return Promise.reject(new ApiError("Upload a .pdf, .docx or .txt file.", 422));
-  }
-  if (file.size > MAX_UPLOAD_BYTES) {
-    return Promise.reject(new ApiError("This file is larger than 10 MB.", 413));
-  }
   const body = new FormData();
   body.append("file", file);
   const auth = authorization();
@@ -123,11 +116,42 @@ const post = <T>(path: string, body?: unknown) =>
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 
+let opening: Promise<void> | null = null;
+
+/** Opens a guest session if there is none. Nobody has to do or enter anything. */
+function openGuest(): Promise<void> {
+  const open = async () => {
+    syncSession();
+    if (getSession()) return;
+    const { token } = await post<{ token: string }>("/guest");
+    setSession({ token, account: null });
+  };
+  // Two tabs that start at once must end up in the same session.
+  opening ??= (navigator.locks ? navigator.locks.request("contractiq.session", open) : open()).finally(
+    () => (opening = null),
+  );
+  return opening;
+}
+
+/** Runs the first step of a new piece of work. If the guest session has ended, a new one is used. */
+async function inSession<T>(work: () => Promise<T>): Promise<T> {
+  await openGuest();
+  const guest = getSession()?.account === null;
+  try {
+    return await work();
+  } catch (reason) {
+    if (!(guest && reason instanceof ApiError && reason.status === 401)) throw reason;
+    await openGuest();
+    return work();
+  }
+}
+
 export const api = {
   health: () => request<Health>("/health"),
   signUp: (details: { name: string; email: string; password: string; code: string }) =>
     post<Session>("/auth/signup", details),
   signIn: (details: { email: string; password: string }) => post<Session>("/auth/login", details),
+  deleteGuest: () => post<void>("/guest/delete"),
   signOut: () => post<void>("/auth/logout"),
   deleteAccount: (password: string) => post<void>("/account/delete", { password }),
   playbook: () => request<Playbook>("/playbook"),
@@ -141,8 +165,15 @@ export const api = {
   report: (runId: string) => request<Report>(`/runs/${runId}/report`),
   reportFile: async (runId: string) =>
     (await send(`/runs/${runId}/report.docx`, {}, TIMEOUT_MS)).blob(),
-  upload,
-  useSample: () => post<Contract>("/contracts/sample"),
+  upload: async (file: File, onProgress: (sent: number) => void) => {
+    // Checked here as well, because a refused upload can look like a lost connection.
+    if (!EXTENSIONS.some((e) => file.name.toLowerCase().endsWith(e))) {
+      throw new ApiError("Upload a .pdf, .docx or .txt file.", 422);
+    }
+    if (file.size > MAX_UPLOAD_BYTES) throw new ApiError("This file is larger than 10 MB.", 413);
+    return inSession(() => upload(file, onProgress));
+  },
+  useSample: () => inSession(() => post<Contract>("/contracts/sample")),
   startRun: (contractId: string) => post<Run>(`/contracts/${contractId}/runs`),
   decide: (findingId: string, body: DecisionRequest) =>
     post<Decision>(`/findings/${findingId}/decisions`, body),

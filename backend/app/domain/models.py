@@ -59,6 +59,16 @@ class Session(Record):
     expires_at: datetime
 
 
+class Guest(Record):
+    """A visitor without an account. Nothing about the person is stored."""
+
+    id: str  # a hash of the token, which only the browser holds
+    owner_id: str = Field(default_factory=new_id)  # owns the guest's contracts
+    created_at: datetime = Field(default_factory=now)
+    seen_at: datetime = Field(default_factory=now)
+    run_ids: list[str] = []  # reviews started, for the daily limit
+
+
 class Usage(Record):
     """One review counted towards the daily limit. It outlives the review and names nobody."""
 

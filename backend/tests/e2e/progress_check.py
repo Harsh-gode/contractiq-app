@@ -18,7 +18,7 @@ from app.agents.agents import load_prompt
 from app.api.routes import SAMPLE
 from app.core.config import Settings
 from app.main import create_app
-from tests.e2e.browser_check import sign_up, start
+from tests.e2e.browser_check import start
 from tests.scripted_model import AGENTS, Failure, default_reply, serve
 
 MINUTE = "Rate limit reached on tokens per minute (TPM): Limit 8000, Used 7000, Requested 3000."
@@ -55,19 +55,18 @@ def main(shots: Path) -> None:
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto("http://127.0.0.1:8796/")
-        sign_up(page)
         page.get_by_label("Contract file").set_input_files(SAMPLE)
         expect(page.get_by_role("heading", name="Check the extracted text")).to_be_visible()
         preview = page.url
         other = context.new_page()
         other.goto(preview)
-        page.get_by_role("button", name="Start review").click()
+        page.get_by_role("button", name="Analyse Contract").click()
         activity = page.get_by_label("Current activity")
         expect(activity.get_by_text("The extraction agent is working.")).to_be_visible()
         run_url = page.url
 
         # Starting it again elsewhere opens the review that is running, not a second one
-        other.get_by_role("button", name="Start review").click()
+        other.get_by_role("button", name="Analyse Contract").click()
         expect(other).to_have_url(run_url)
         other.close()
 
@@ -114,7 +113,7 @@ def main(shots: Path) -> None:
         # A failure is stated as one
         broken.set()
         page.goto(preview)
-        page.get_by_role("button", name="Start review").click()
+        page.get_by_role("button", name="Analyse Contract").click()
         expect(page.get_by_role("heading", name="This review did not finish")).to_be_visible()
         assert not errors, errors
         browser.close()

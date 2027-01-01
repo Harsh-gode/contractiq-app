@@ -1,4 +1,4 @@
-"""Drives the built frontend in Chrome through a whole review.
+"""Drives the built frontend in Chrome through a whole review, as a guest without an account.
 
 Uses the real backend and Groq adapter, with the scripted stand-in instead of a real model.
 Not collected by pytest. It needs `pip install playwright`, Google Chrome and a frontend build:
@@ -34,12 +34,13 @@ def start(app, port):
 
 
 def sign_up(page, name="Asha Rao", email="asha@example.com", password="a long test password"):
+    page.goto(page.url.split("/", 3)[0] + "//" + page.url.split("/", 3)[2] + "/signin")
     page.get_by_role("button", name="Create an account").click()
     page.get_by_label("Name").fill(name)
     page.get_by_label("Email").fill(email)
     page.get_by_label("Password").fill(password)
     page.get_by_role("button", name="Create account").click()
-    expect(page.get_by_role("heading", name="Review a contract")).to_be_visible()
+    expect(page.get_by_role("heading", name="Know what your contract")).to_be_visible()
 
 
 def main(shots: Path) -> None:
@@ -81,9 +82,10 @@ def main(shots: Path) -> None:
 
         page.goto("http://127.0.0.1:8791/")
         expect(page.get_by_text("not a substitute for qualified")).to_be_visible()
+        expect(page.get_by_role("button", name="Upload Your Contract")).to_be_enabled()
+        expect(page.get_by_label("Password")).to_have_count(0)
+        assert page.evaluate("localStorage.length") == 0, "a visit alone must not open a session"
         shot("0-welcome")
-        sign_up(page)
-        expect(page.get_by_text("No reviews yet")).to_be_visible()
 
         # Bad files are explained, then a good PDF is previewed before the review starts
         upload = page.get_by_label("Contract file")
@@ -101,7 +103,7 @@ def main(shots: Path) -> None:
         expect(page.get_by_label("Extracted text").get_by_text("Page 2")).to_be_visible()
         shot("2-preview")
         preview_url = page.url
-        page.get_by_role("button", name="Start review").click()
+        page.get_by_role("button", name="Analyse Contract").click()
         expect(page.get_by_role("heading", name="Reviewing the contract")).to_be_visible()
         page.wait_for_timeout(1700)
         shot("2-progress")
@@ -117,7 +119,7 @@ def main(shots: Path) -> None:
         page.get_by_label("The cap must be at least 12 months").check()
         expect(page.get_by_text("Draft replacement")).to_be_visible()
         expect(page.get_by_text("Uncertain result.")).to_be_visible()
-        expect(page.get_by_label("Reviewer")).to_have_value("Asha Rao")
+        expect(page.get_by_label("Reviewer")).to_have_value("Guest reviewer")
         page.get_by_label("Reviewer").fill("")
         page.get_by_role("button", name="Accept", exact=True).click()
         expect(page.get_by_text("Enter your name in the Reviewer box")).to_be_visible()
@@ -186,7 +188,7 @@ def main(shots: Path) -> None:
 
         # Narrow screens must not scroll sideways
         page.set_viewport_size({"width": 390, "height": 844})
-        for url in ("http://127.0.0.1:8791/", "http://127.0.0.1:8791/account", preview_url, run_url, f"{run_url}/report"):
+        for url in ("http://127.0.0.1:8791/", "http://127.0.0.1:8791/session", preview_url, run_url, f"{run_url}/report"):
             page.goto(url)
             page.wait_for_load_state("networkidle")
             width = page.evaluate("document.documentElement.scrollWidth")
@@ -200,13 +202,11 @@ def main(shots: Path) -> None:
         page.goto("http://127.0.0.1:8791/runs/missing")
         expect(page.get_by_text("run missing not found")).to_be_visible()
         page.goto("http://127.0.0.1:8792/")
-        sign_up(page)
         expect(page.get_by_text("New reviews are switched off")).to_be_visible()
-        expect(page.get_by_role("button", name="Choose a file")).to_be_disabled()
+        expect(page.get_by_role("button", name="Upload Your Contract")).to_be_disabled()
 
         # When the daily quota is gone, no retry is offered until it can work
         page.goto("http://127.0.0.1:8793/")
-        sign_up(page)
         page.get_by_role("button", name="Use the sample contract").click()
         expect(page.get_by_text("daily limit for this account has been used up")).to_be_visible(timeout=15_000)
         expect(page.get_by_role("button", name="Resume review")).to_be_disabled()

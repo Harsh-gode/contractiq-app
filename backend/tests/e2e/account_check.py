@@ -22,6 +22,7 @@ from tests.scripted_model import serve
 
 NOTE = b"1. Fees. Customer pays each invoice within 30 days.\n" * 4
 HOME = "http://127.0.0.1:8795/"
+SIGN_IN = HOME + "signin"
 
 
 def main(out: Path) -> None:
@@ -37,6 +38,7 @@ def main(out: Path) -> None:
         problems: list[str] = []
         page.on("pageerror", lambda e: problems.append(str(e)))
         page.goto(HOME)
+        page.get_by_role("link", name="Sign in").click()
 
         # Signing in with the wrong details, then an account made with the keyboard only
         page.get_by_label("Email").fill("asha@example.com")
@@ -98,7 +100,8 @@ def main(out: Path) -> None:
 
         # Another user sees none of it
         page.get_by_role("button", name="Sign out").click()
-        expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
+        expect(page.get_by_role("button", name="Upload Your Contract")).to_be_visible()
+        expect(page.get_by_text("Past reviews")).to_have_count(0)
         sign_up(page, "Ben", "ben@example.com")
         expect(page.get_by_text("No reviews yet")).to_be_visible()
         page.goto(run_url)
@@ -109,10 +112,11 @@ def main(out: Path) -> None:
         expect(page.get_by_text("The password is not right.")).to_be_visible()
         page.get_by_label("Password").fill("a long test password")
         page.get_by_role("button", name="Delete account and data").click()
-        expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
+        expect(page.get_by_text("Sign in").first).to_be_visible()
+        expect(page.get_by_role("button", name="Sign out")).to_have_count(0)
 
         # The first user signs in again, deletes a preview and then the review
-        page.goto(HOME)
+        page.goto(SIGN_IN)
         page.get_by_label("Email").fill("ASHA@example.com")
         page.get_by_label("Password").fill("a long test password")
         page.get_by_role("button", name="Sign in", exact=True).click()
@@ -132,13 +136,13 @@ def main(out: Path) -> None:
         page.get_by_role("button", name="Delete with all its reviews").click()
         expect(page.get_by_text("No reviews yet")).to_be_visible()
 
-        # A session that ended on the server leads back to signing in
+        # A session that ended on the server is said to have ended
         page.evaluate(
             """fetch("/api/auth/logout", {method: "POST", headers: {Authorization:
             `Bearer ${JSON.parse(localStorage["contractiq.session"]).token}`}})"""
         )
         page.reload()
-        expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
+        expect(page.get_by_text("Your last session has ended")).to_be_visible()
 
         assert not problems, problems
         browser.close()

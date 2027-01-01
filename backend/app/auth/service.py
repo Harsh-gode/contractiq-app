@@ -92,18 +92,18 @@ def log_in(store: Store, request: LoginRequest) -> User:
     return user
 
 
-def _token_id(token: str) -> str:
+def token_id(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
 def open_session(store: Store, user: User) -> str:
     token = secrets.token_urlsafe(32)
-    store.add("sessions", Session(id=_token_id(token), user_id=user.id, expires_at=now() + SESSION))
+    store.add("sessions", Session(id=token_id(token), user_id=user.id, expires_at=now() + SESSION))
     return token
 
 
 def find_user(store: Store, token: str) -> User:
-    session = store.get("sessions", _token_id(token)) if token else None
+    session = store.get("sessions", token_id(token)) if token else None
     user = store.get("users", session.user_id) if session and session.expires_at > now() else None
     if user is None:
         raise AuthError("Sign in to continue.")
@@ -111,4 +111,4 @@ def find_user(store: Store, token: str) -> User:
 
 
 def close_session(store: Store, token: str) -> None:
-    store.remove("sessions", [_token_id(token)])
+    store.remove("sessions", [token_id(token)])

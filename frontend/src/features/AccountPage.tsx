@@ -4,7 +4,7 @@ import { api } from "../api";
 import { Button, Notice } from "../components/ui";
 import { setSession } from "../session";
 import type { Account, Health } from "../types";
-import { Field } from "./WelcomePage";
+import { Field } from "./SignInPage";
 
 export function AccountPage({ account, health }: { account: Account; health: Health }) {
   const navigate = useNavigate();

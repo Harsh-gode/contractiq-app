@@ -17,6 +17,7 @@ from app.domain import models as m
 TABLES: dict[str, type[m.Record]] = {
     "users": m.User,
     "sessions": m.Session,
+    "guests": m.Guest,
     "usage": m.Usage,
     "contracts": m.ContractDocument,
     "runs": m.Run,
@@ -36,7 +37,7 @@ class IntegrityError(ValueError):
 
 
 class Store:
-    """Records by table and ID, in the order they were added. Only runs can change.
+    """Records by table and ID, in the order they were added. Only runs and guests can change.
 
     Records are copied on the way in and out, so no caller can alter a stored one.
     One process at a time may use a file, because each keeps its own copy in memory.
@@ -72,11 +73,16 @@ class Store:
             )
 
     def replace_run(self, run: m.Run) -> None:
+        self.replace("runs", run)
+
+    def replace(self, table: str, record: m.Run | m.Guest) -> None:
+        if table not in ("runs", "guests"):
+            raise IntegrityError(f"{table} is write-once")
         with self.transaction():
-            self._tables["runs"][run.id] = deepcopy(run)
+            self._tables[table][record.id] = deepcopy(record)
             self._write(
-                "UPDATE records SET body = ? WHERE name = 'runs' AND id = ?",
-                run.model_dump_json(), run.id,
+                "UPDATE records SET body = ? WHERE name = ? AND id = ?",
+                record.model_dump_json(), table, record.id,
             )
 
     def remove(self, table: str, ids: Iterable[str | int]) -> None:

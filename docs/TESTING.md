@@ -4,8 +4,9 @@ From `backend`, with the virtual environment's Python (`..\.venv\Scripts\python`
 
 | Command | What it proves | Cost |
 |---|---|---|
-| `python -m pytest -n 4` | Parsing, policy, agents, accounts, storage, API | Free, no key |
+| `python -m pytest -n 4` | Parsing, policy, agents, guests, accounts, storage, API | Free, no key |
 | `python -m tests.e2e.browser_check` | A whole review in Chrome: upload, preview, decisions, report, phone width, no key, no quota | Free |
+| `python -m tests.e2e.guest_check` | Guests: no form, two tabs, two browsers, expired sessions, limits, deleting everything | Free |
 | `python -m tests.e2e.account_check` | Sign-up, privacy between users, stop and resume, delete, exported PDF and Word | Free |
 | `python -m tests.e2e.progress_check` | The progress page during limits, outages, refreshes and lost connections | Free |
 | `python -m tests.evals.live_check --quick` | Real Groq answers from each of the five agents | 5 requests |

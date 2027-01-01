@@ -74,7 +74,7 @@ export function PreviewPage({ aiConfigured }: { aiConfigured: boolean }) {
             Choose another file
           </Link>
           <Button variant="primary" busy={busy} disabled={!aiConfigured} onClick={start}>
-            Start review
+            Analyse Contract
           </Button>
         </div>
       </div>

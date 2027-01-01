@@ -3,7 +3,8 @@
 About 8 minutes, plus the review itself, which can take several minutes on Groq's base limits. Rehearse it with the real model first: exact AI wording varies between runs.
 
 **Before:** run `start.bat`, then complete one review before you present, so you can show it instead of
-waiting. Sign in with the account you will present with.
+waiting. Use the same browser for the demo:
+a guest's reviews open only there, for 24 hours after the last use.
 
 | Step | Do | Say |
 |---|---|---|

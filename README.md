@@ -1,7 +1,8 @@
 # ContractIQ
 
 Reviews a vendor contract against a seven-rule playbook, quotes the exact wording behind every finding, drafts
-replacement language and leaves every decision to a person. Each user signs in and sees only their own contracts.
+replacement language and leaves every decision to a person. There is nothing to
+sign up for: upload a contract and start. Each visitor sees only their own contracts.
 
 ContractIQ is AI-assisted. It is **not a substitute for qualified legal advice**.
 
@@ -13,7 +14,7 @@ Needs Python 3.14, Node 26 and a Groq API key.
 
 1. Copy `backend\.env.example` to `backend\.env` and set `GROQ_API_KEY`.
 2. Double-click `start.bat`. The first start installs what is missing.
-3. Open http://localhost:5173, create an account, and choose a contract or **Use the sample contract**.
+3. Open http://localhost:5173 and choose a contract or **Use the sample contract**.
 
 Or start the two parts yourself, in two PowerShell windows, from this folder:
 
@@ -34,8 +35,9 @@ npm run dev
 
 On macOS or Linux, use `.venv/bin/python` in place of `.venv\Scripts\python`.
 
-Accounts and reviews are kept in `backend/data/contractiq.db`, which Git ignores. A restart keeps them, and a review that was
-cut off can be resumed. Each contract is deleted 30 days after upload, or when you delete it.
+Reviews are kept in `backend/data/contractiq.db`, which Git ignores. A restart keeps them, and a review that was
+cut off can be resumed. A guest's data is deleted after 24 hours
+without use, 7 days at most, or when you delete it. Accounts are optional, at `/signin`; their contracts are kept for 30 days.
 
 ## What it does
 
@@ -57,6 +59,7 @@ From `backend`:
 ..\.venv\Scripts\python -m tests.evals.live_check ..\samples\contracts\northwind_vendor_services_agreement.docx
 ..\.venv\Scripts\python -m tests.e2e.browser_check           # Chrome; first: pip install playwright, npm run build
 ..\.venv\Scripts\python -m tests.e2e.account_check           # Chrome; accounts, deleting, exported files
+..\.venv\Scripts\python -m tests.e2e.guest_check             # Chrome; guests, isolation, expired sessions
 ```
 
 Only `live_check` says anything about real model answers. The other tests use a scripted stand-in. Details: `docs/TESTING.md`.
@@ -76,6 +79,6 @@ app waits out per-minute limits, explains daily ones, and keeps finished steps s
 - `docs/ARCHITECTURE.md`: how it works, what is verified, known limits
 - `docs/DEMO.md`, `docs/PRESENTATION.md`: demo walkthrough and slide outline
 - `docs/BUILD_LOG.md`: what broke and how it was fixed
-- `docs/SECURITY.md`: accounts, data handling and known gaps
+- `docs/SECURITY.md`: guests, accounts, data handling and known gaps
 - `docs/TESTING.md`: what each check proves, and what is not proven
 - `docs/DEPLOYMENT.md`: Render and Vercel settings, checklist and rollback

@@ -123,7 +123,7 @@ def test_an_expired_session_is_refused_and_removed():
 
 
 PUBLIC = {("GET", "/api/health"), ("POST", "/api/auth/signup"), ("POST", "/api/auth/login"),
-          ("POST", "/api/auth/logout")}
+          ("POST", "/api/auth/logout"), ("POST", "/api/guest")}
 
 
 def api_routes(app):

@@ -172,14 +172,16 @@ If a model's quote cannot be found, the provision is saved with the whole clause
 plus `FAILED`. A run completes only when every finding other than NO_ACTION has a decision.
 
 **Storage:** `backend/app/store/memory.py` keeps every record in Python dictionaries and writes each change through to one
-SQLite file before the request returns. The file is locked, so a second server process refuses to start on it. Only a run's status can change; every other record is write-once and is copied
+SQLite file before the request returns. The file is locked, so a second server process refuses to start on it. Only a run's status, and when a guest was last
+seen and which reviews it started, can change; every other record is write-once and is copied
 on the way in and out. Changes are all-or-nothing, in memory and in the file, and each one adds its audit event at the same time.
 
 ## 8. API
 
 | Method and path | Purpose |
 |---|---|
-| `POST /api/auth/signup`, `/login`, `/logout` | Accounts. Every other route except health needs the bearer token |
+| `POST /api/auth/signup`, `/login`, `/logout` | Optional accounts. Every other route except health needs the bearer token of a guest or an account |
+| `POST /api/guest`, `/api/guest/delete` | Open a guest session; end it and delete its data |
 | `GET /api/account`, `POST /api/account/delete` | The signed-in user; delete the account and all its data |
 | `POST /api/contracts`, `GET /api/contracts` | Upload and parse, up to 10 MB; list your contracts |
 | `DELETE /api/contracts/{id}` | Delete a contract with everything made from it |
@@ -262,7 +264,7 @@ ContractIQ/
 |-- backend/                   .env.example lists every setting
 |   |-- app/
 |   |   |-- api/               routes, sign-in, request limits
-|   |   |-- auth/              passwords, sessions, rate limits
+|   |   |-- auth/              guests, passwords, sessions, rate limits
 |   |   |-- core/              settings, tracing
 |   |   |-- domain/            stored records, model-output schemas, enums
 |   |   |-- store/             records, SQLite file, ownership, deletion and integrity checks
@@ -289,7 +291,7 @@ ContractIQ/
 | Groq endpoint reached, invalid key reported clearly | `live_check --quick` with a bad key | Verified |
 | Blind validator and unsupported drafts | Pytest; tests confirmed to fail when a check is removed | Verified |
 | Upload to human decision | Pytest and Chrome | Verified |
-| Accounts, ownership on every route, deletion, retention | Pytest and Chrome | Verified |
+| Guests and accounts, ownership on every route, deletion, expiry, limits | Pytest and Chrome | Verified |
 | Restart, crash, full disk, second process | Pytest on a real file | Verified |
 | Exported PDF and Word hold every finding | Chrome, text read back | Verified |
 | Langfuse trace structure and export | Pytest, and a local receiver | Verified; hosted Langfuse not tested |

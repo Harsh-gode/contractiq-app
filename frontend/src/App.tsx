@@ -1,16 +1,17 @@
 import { useEffect, useState } from "react";
-import { Link, Route, Routes, useNavigate } from "react-router-dom";
+import { Link, Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import { api } from "./api";
-import { Button, Loading, Notice } from "./components/ui";
+import { Button, buttonClass, Loading, Notice } from "./components/ui";
 import { useLoad } from "./components/useLoad";
 import { AccountPage } from "./features/AccountPage";
 import { HomePage } from "./features/HomePage";
 import { PreviewPage } from "./features/PreviewPage";
 import { ReportPage } from "./features/ReportPage";
 import { RunPage } from "./features/RunPage";
-import { WelcomePage } from "./features/WelcomePage";
-import { setSession, useSession } from "./session";
-import type { Account, Health } from "./types";
+import { SessionPage } from "./features/SessionPage";
+import { SignInPage } from "./features/SignInPage";
+import { setSession, useSession, useSessionEnded, type Session } from "./session";
+import type { Health } from "./types";
 
 /** A sleeping server needs about a minute, so say so rather than look broken. */
 function Starting() {
@@ -32,18 +33,14 @@ export function App() {
   const { data: health, error, reload } = useLoad(api.health);
   const session = useSession();
   const navigate = useNavigate();
+  const failure = error && !health ? error.message : null;
 
-  let content;
-  if (error && !health) {
-    content = <Failure message={error.message} onRetry={reload} />;
-  } else if (!health) {
-    content = <Starting />;
-  } else if (!session) {
-    content = <WelcomePage health={health} />;
-  } else {
-    // The key drops everything the last user loaded.
-    content = <SignedIn key={session.token} account={session.account} health={health} />;
-  }
+  // What needs the server's answer first. The upload page does not wait for it.
+  const ready = (page: (health: Health) => React.ReactNode) =>
+    failure ? <Failure message={failure} onRetry={reload} /> : health ? page(health) : <Starting />;
+  // Contracts and reviews open only in the session that made them.
+  const own = (page: (health: Health, session: Session) => React.ReactNode) =>
+    session ? ready((loaded) => page(loaded, session)) : <NoSession />;
 
   const signOut = () => {
     api.signOut().catch(() => {}); // the token is forgotten here whatever the server says
@@ -62,16 +59,114 @@ export function App() {
             <Link to="/" className="hover:underline">
               All reviews
             </Link>
-            <Link to="/account" className="hover:underline">
-              Account
-            </Link>
-            <button type="button" className="cursor-pointer hover:underline" onClick={signOut}>
-              Sign out
-            </button>
+            {session.account ? (
+              <>
+                <Link to="/account" className="hover:underline">
+                  Account
+                </Link>
+                <button type="button" className="cursor-pointer hover:underline" onClick={signOut}>
+                  Sign out
+                </button>
+              </>
+            ) : (
+              <Link to="/session" className="hover:underline">
+                Your session
+              </Link>
+            )}
           </nav>
         )}
       </header>
-      <main className="flex flex-1 flex-col">{content}</main>
+      {/* The key drops everything the last user loaded. */}
+      <main key={session?.account ? session.token : "guest"} className="flex flex-1 flex-col">
+        {health && !health.ai_configured && (
+          <div className="no-print px-6 pt-4">
+            <Notice tone="warning">
+              New reviews are switched off because no Groq API key is set. You can still open past
+              reviews. To enable them, set <code>GROQ_API_KEY</code> on the backend server and restart
+              it.
+            </Notice>
+          </div>
+        )}
+        <Routes>
+          <Route
+            path="/"
+            element={<HomePage health={health} failure={failure} onRetry={reload} />}
+          />
+          <Route
+            path="/signin"
+            element={
+              session?.account ? <Navigate to="/" replace /> : ready((h) => <SignInPage health={h} />)
+            }
+          />
+          <Route
+            path="/account"
+            element={
+              session?.account ? (
+                ready((h) => <AccountPage account={session.account!} health={h} />)
+              ) : (
+                <Navigate to="/signin" replace />
+              )
+            }
+          />
+          <Route
+            path="/session"
+            element={
+              session && !session.account ? (
+                ready((h) => <SessionPage health={h} />)
+              ) : (
+                <Navigate to="/" replace />
+              )
+            }
+          />
+          <Route
+            path="/contracts/:contractId"
+            element={own((h) => <PreviewPage aiConfigured={h.ai_configured} />)}
+          />
+          <Route
+            path="/runs/:runId"
+            element={own((_, { account }) => (
+              <Review reviewer={account?.name ?? "Guest reviewer"} />
+            ))}
+          />
+          <Route path="/runs/:runId/report" element={own(() => <ReportPage />)} />
+          <Route
+            path="*"
+            element={
+              <p className="py-24 text-center text-muted">
+                This page doesn't exist. <Link className="underline" to="/">Go to the start page</Link>
+              </p>
+            }
+          />
+        </Routes>
+      </main>
+    </div>
+  );
+}
+
+function Review({ reviewer }: { reviewer: string }) {
+  const { data: playbook, error, reload } = useLoad(api.playbook);
+  if (playbook) return <RunPage playbook={playbook} reviewer={reviewer} />;
+  return error ? <Failure message={error.message} onRetry={reload} /> : <Starting />;
+}
+
+/** A page of a session that has ended, or a link from somebody else's. */
+function NoSession() {
+  const ended = useSessionEnded();
+  return (
+    <div className="mx-auto w-full max-w-xl space-y-4 px-6 py-24 text-center">
+      <h1 className="text-2xl font-semibold">
+        {ended ? "Your session has ended" : "This page can't be opened here"}
+      </h1>
+      <p className="text-muted">
+        {ended
+          ? "It expired, or the demo server restarted. Its contracts and reviews are no longer available."
+          : "Contracts and reviews open only in the browser that uploaded them, and only until its session ends."}
+      </p>
+      <div>
+        <Link to="/" className={buttonClass("primary")}>
+          Start a new review
+        </Link>
+      </div>
     </div>
   );
 }
@@ -83,45 +178,5 @@ function Failure({ message, onRetry }: { message: string; onRetry: () => void })
         {message}
       </Notice>
     </div>
-  );
-}
-
-function SignedIn({ account, health }: { account: Account; health: Health }) {
-  const { data: playbook, error, reload } = useLoad(api.playbook);
-  if (!playbook) {
-    return error ? <Failure message={error.message} onRetry={reload} /> : <Starting />;
-  }
-  return (
-    <>
-      {!health.ai_configured && (
-        <div className="no-print px-6 pt-4">
-          <Notice tone="warning">
-            New reviews are switched off because no Groq API key is set. You can still open past
-            reviews. To enable them, set <code>GROQ_API_KEY</code> on the backend server and restart it.
-          </Notice>
-        </div>
-      )}
-      <Routes>
-        <Route path="/" element={<HomePage health={health} />} />
-        <Route path="/account" element={<AccountPage account={account} health={health} />} />
-        <Route
-          path="/contracts/:contractId"
-          element={<PreviewPage aiConfigured={health.ai_configured} />}
-        />
-        <Route
-          path="/runs/:runId"
-          element={<RunPage playbook={playbook} reviewer={account.name} />}
-        />
-        <Route path="/runs/:runId/report" element={<ReportPage />} />
-        <Route
-          path="*"
-          element={
-            <p className="py-24 text-center text-muted">
-              This page doesn't exist. <Link className="underline" to="/">Go to all reviews</Link>
-            </p>
-          }
-        />
-      </Routes>
-    </>
   );
 }
